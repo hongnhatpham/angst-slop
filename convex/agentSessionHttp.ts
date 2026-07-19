@@ -11,6 +11,7 @@ import {
   parseDeviceRequest,
   type AgentScope,
 } from "../src/lib/agent-session";
+import { agentDeviceHttpStatusForCode } from "../src/lib/agent-device-http";
 
 type CreateArgs = {
   deviceDigest: string;
@@ -185,24 +186,7 @@ function errorCode(error: unknown) {
 }
 
 function statusForCode(code: string) {
-  if (
-    code === "INVALID_DEVICE_SECRET"
-    || code === "INVALID_AGENT_SESSION"
-    || code === "AGENT_SESSION_NOT_FOUND"
-    || code === "AGENT_SESSION_REVOKED"
-  ) return 401;
-  if (code === "DEVICE_REQUEST_DENIED" || code === "INSUFFICIENT_SCOPE") return 403;
-  if (code.includes("EXPIRED")) return 410;
-  if (code === "RATE_LIMITED" || code === "SLOW_DOWN" || code === "POLL_LIMIT_EXCEEDED") return 429;
-  if (code === "REQUEST_TOO_LARGE") return 413;
-  if (code === "JSON_REQUIRED") return 415;
-  if (code === "AGENT_SESSIONS_NOT_CONFIGURED" || code === "PENDING_REQUEST_LIMIT") return 503;
-  if (code.includes("COLLISION")) return 409;
-  if (
-    code.startsWith("INVALID_")
-    || code === "UNKNOWN_FIELD"
-  ) return 422;
-  return 500;
+  return agentDeviceHttpStatusForCode(code);
 }
 
 function json(data: unknown, status = 200) {

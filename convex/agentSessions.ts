@@ -379,9 +379,9 @@ export const revokeSession = mutationGeneric({
   },
 });
 
-/** Call only from the command mutation that will also perform the content write. */
+/** Resolve delegated authority inside the same query or mutation as the domain work. */
 export async function resolveDelegatedActor(
-  ctx: MutationCtx,
+  ctx: QueryCtx | MutationCtx,
   deviceDigest: string,
   requiredScopes: readonly string[],
 ) {
