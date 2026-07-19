@@ -9,7 +9,6 @@ import type {
   GenericDataModel,
   GenericMutationCtx,
   GenericQueryCtx,
-  UserIdentity,
 } from "convex/server";
 import { v, type GenericId, type Value } from "convex/values";
 import {
@@ -25,6 +24,7 @@ import {
   upsertStoryCommand,
   upsertTaxonomyCommand,
 } from "./editorialCommands";
+import { requireAuthorIdentity, requireAuthorUser } from "./authorAuth";
 
 type QueryCtx = GenericQueryCtx<GenericDataModel>;
 type MutationCtx = GenericMutationCtx<GenericDataModel>;
@@ -698,84 +698,6 @@ async function cancelQueuedSchedules(
     }
     await ctx.db.patch(schedule._id, { status: "canceled", updatedAt: now });
   }
-}
-
-async function requireAuthorUser(ctx: MutationCtx) {
-  const identity = await requireAuthorIdentity(ctx);
-  const now = Date.now();
-  const existing = (await collect(ctx, "users")).find(
-    (user) => stringField(user, "clerkUserId") === identity.subject,
-  );
-  const patch = {
-    clerkUserId: identity.subject,
-    email: cleanOptional(identity.email),
-    name: cleanOptional(identity.name),
-    imageUrl: cleanOptional(identity.pictureUrl),
-    role: "author",
-    updatedAt: now,
-  };
-
-  if (existing) {
-    await ctx.db.patch(existing._id, patch);
-    return { userId: existing._id as GenericId<"users">, identity };
-  }
-
-  const userId = await ctx.db.insert("users", stripUndefined({
-    ...patch,
-    createdAt: now,
-  }));
-  return { userId, identity };
-}
-
-async function requireAuthorIdentity(ctx: QueryCtx | MutationCtx) {
-  const identity = await ctx.auth.getUserIdentity();
-  if (!identity) {
-    throw new Error("AUTH_REQUIRED: author sign-in is required.");
-  }
-  if (!isAllowedAuthor(identity)) {
-    throw new Error("AUTHOR_REQUIRED: signed-in user is not the configured author.");
-  }
-  return identity;
-}
-
-function isAllowedAuthor(identity: UserIdentity) {
-  const subjectAllowlist = envList(
-    "ANGST_SLOP_AUTHOR_CLERK_USER_ID",
-    "ANGST_SLOP_AUTHOR_CLERK_USER_IDS",
-  );
-  const emailAllowlist = envList(
-    "ANGST_SLOP_AUTHOR_EMAIL",
-    "ANGST_SLOP_AUTHOR_EMAILS",
-  ).map((email) => email.toLowerCase());
-
-  if (subjectAllowlist.length === 0 && emailAllowlist.length === 0) {
-    return false;
-  }
-
-  const email = identity.email?.toLowerCase();
-  return (
-    subjectAllowlist.includes(identity.subject) ||
-    (email ? emailAllowlist.includes(email) : false)
-  );
-}
-
-function envList(...names: string[]) {
-  return names.flatMap((name) =>
-    (process.env[name] ?? "")
-      .split(",")
-      .map((value) => value.trim())
-      .filter(isConfiguredEnvValue),
-  );
-}
-
-function isConfiguredEnvValue(value: string) {
-  const lower = value.toLowerCase();
-  return Boolean(
-    value &&
-      !lower.includes("replace_") &&
-      !lower.includes("your-") &&
-      !lower.includes("your_"),
-  );
 }
 
 async function buildCoverUrls(ctx: QueryCtx, covers: Doc[]) {

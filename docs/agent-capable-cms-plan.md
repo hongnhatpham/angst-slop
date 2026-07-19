@@ -313,6 +313,15 @@ This is not a general historical undo system.
 - Record the author, agent-session ID, agent-task ID, time, and affected records.
 - Never expose Clerk tokens, Convex tokens, deploy keys, or direct database APIs.
 
+Preview and production configuration:
+
+- Set a strong Convex `AGENT_SESSION_DIGEST_PEPPER` of at least 32 characters.
+- Set Convex `AGENT_VERIFICATION_URL` to the deployed `/admin/agent-access` page
+  (or provide `NEXT_PUBLIC_SITE_URL` to the Convex deployment).
+- Before public exposure, proxy the Convex HTTP-action routes through the site
+  edge and apply per-route/per-IP rate limiting there in addition to the
+  application-level global and trusted-source limits.
+
 ## Delivery sequence
 
 ### 1. Extract the in-scope shared commands

@@ -53,6 +53,12 @@ const commentStatus = v.union(
 
 const textMark = v.union(v.literal("bold"), v.literal("italic"));
 
+const agentScope = v.union(
+  v.literal("content:read"),
+  v.literal("content:write"),
+  v.literal("publish"),
+);
+
 const richTextSpan = v.object({
   text: v.string(),
   marks: v.optional(v.array(textMark)),
@@ -212,6 +218,77 @@ export default defineSchema({
     .index("by_chapter", ["chapterId"])
     .index("by_story_status", ["storyId", "status"])
     .index("by_status_scheduled_for", ["status", "scheduledFor"]),
+
+  agentSessions: defineTable({
+    authorSubject: v.string(),
+    authorId: v.id("users"),
+    authorEmail: v.optional(v.string()),
+    deviceDigest: v.string(),
+    agentLabel: v.string(),
+    scopes: v.array(agentScope),
+    status: v.union(
+      v.literal("active"),
+      v.literal("revoked"),
+      v.literal("expired"),
+    ),
+    activeKey: v.optional(v.string()),
+    approvedAt: v.number(),
+    expiresAt: v.number(),
+    revokedAt: v.optional(v.number()),
+    revokedBySubject: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_device_digest", ["deviceDigest"])
+    .index("by_active", ["activeKey"])
+    .index("by_created", ["createdAt"]),
+
+  agentDeviceRequests: defineTable({
+    deviceDigest: v.string(),
+    humanCodeDigest: v.optional(v.string()),
+    agentLabel: v.string(),
+    requestedScopes: v.array(agentScope),
+    requestedSessionSeconds: v.number(),
+    status: v.union(
+      v.literal("pending"),
+      v.literal("approved"),
+      v.literal("denied"),
+      v.literal("expired"),
+    ),
+    pendingKey: v.optional(v.string()),
+    boundAuthorSubject: v.optional(v.string()),
+    reviewExpiresAt: v.optional(v.number()),
+    authorSubject: v.optional(v.string()),
+    sessionId: v.optional(v.id("agentSessions")),
+    pollCount: v.number(),
+    lastPolledAt: v.optional(v.number()),
+    createdAt: v.number(),
+    expiresAt: v.number(),
+    resolvedAt: v.optional(v.number()),
+    updatedAt: v.number(),
+  })
+    .index("by_device_digest", ["deviceDigest"])
+    .index("by_human_code_digest", ["humanCodeDigest"])
+    .index("by_pending", ["pendingKey"])
+    .index("by_created", ["createdAt"]),
+
+  agentHumanCodeAttempts: defineTable({
+    authorSubject: v.string(),
+    failedAttempts: v.number(),
+    windowStartedAt: v.number(),
+    blockedUntil: v.optional(v.number()),
+    updatedAt: v.number(),
+  }).index("by_author", ["authorSubject"]),
+
+  agentRateLimits: defineTable({
+    key: v.string(),
+    attempts: v.number(),
+    windowStartedAt: v.number(),
+    blockedUntil: v.optional(v.number()),
+    updatedAt: v.number(),
+  })
+    .index("by_key", ["key"])
+    .index("by_updated", ["updatedAt"]),
 
   contentChangeSets: defineTable({
     authorSubject: v.string(),
