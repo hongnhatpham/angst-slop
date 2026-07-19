@@ -14,7 +14,7 @@ import {
   type ResourceRef,
 } from "../src/lib/agent-write";
 import { requireAuthorUser } from "./authorAuth";
-import { resolveDelegatedActor } from "./agentSessions";
+import { resolveDelegatedActor, resolveMcpOauthActor } from "./agentSessions";
 import {
   agentTaskLookupKey,
   runAgentTaskIdempotently,
@@ -64,6 +64,19 @@ export const executeCommandForDelegated = internalMutationGeneric({
   },
 });
 
+export const executeCommandForMcpOauth = internalMutationGeneric({
+  args: { authorSubject: v.string(), request: v.any() },
+  handler: async (ctx, args) => {
+    const actor = await resolveMcpOauthActor(ctx, args.authorSubject, ["content:write"]);
+    return executeCommand(ctx, {
+      authorId: actor.authorId,
+      authorSubject: actor.authorSubject,
+      source: "delegated",
+      agentLabel: actor.agentLabel,
+    }, args.request);
+  },
+});
+
 export const executePackageForAuthor = mutationGeneric({
   args: { request: v.any() },
   handler: async (ctx, args) => {
@@ -90,6 +103,19 @@ export const executePackageForDelegated = internalMutationGeneric({
   },
 });
 
+export const executePackageForMcpOauth = internalMutationGeneric({
+  args: { authorSubject: v.string(), request: v.any() },
+  handler: async (ctx, args) => {
+    const actor = await resolveMcpOauthActor(ctx, args.authorSubject, ["content:write"]);
+    return executePackage(ctx, {
+      authorId: actor.authorId,
+      authorSubject: actor.authorSubject,
+      source: "delegated",
+      agentLabel: actor.agentLabel,
+    }, args.request);
+  },
+});
+
 export const validatePackageForAuthor = mutationGeneric({
   args: { request: v.any() },
   handler: async (ctx, args) => {
@@ -111,6 +137,19 @@ export const validatePackageForDelegated = internalMutationGeneric({
       authorSubject: actor.authorSubject,
       source: "delegated",
       agentSessionId: actor.agentSessionId as GenericId<"agentSessions">,
+      agentLabel: actor.agentLabel,
+    }, args.request);
+  },
+});
+
+export const validatePackageForMcpOauth = internalMutationGeneric({
+  args: { authorSubject: v.string(), request: v.any() },
+  handler: async (ctx, args) => {
+    const actor = await resolveMcpOauthActor(ctx, args.authorSubject, ["content:write"]);
+    return validatePackage(ctx, {
+      authorId: actor.authorId,
+      authorSubject: actor.authorSubject,
+      source: "delegated",
       agentLabel: actor.agentLabel,
     }, args.request);
   },

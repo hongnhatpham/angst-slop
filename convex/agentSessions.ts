@@ -429,6 +429,35 @@ export async function resolveDelegatedActor(
   };
 }
 
+/** Resolve a Clerk-OAuth MCP actor after the HTTP bridge verified the token. */
+export async function resolveMcpOauthActor(
+  ctx: QueryCtx | MutationCtx,
+  authorSubject: string,
+  requiredScopes: readonly string[],
+) {
+  if (!authorSubject) throw new Error("INVALID_AGENT_SESSION: OAuth subject is missing.");
+  const author = await ctx.db
+    .query("users")
+    .withIndex("by_clerk_user_id", (query) => query.eq("clerkUserId", authorSubject))
+    .first() as Doc | null;
+  const authorEmail = author ? optionalString(author, "email") : undefined;
+  if (!author || !isAllowedAuthor(authorSubject, authorEmail)) {
+    throw new Error("AUTHOR_REQUIRED: OAuth author is not currently allowed.");
+  }
+  const scopes: AgentScope[] = ["content:read", "content:write"];
+  if (requiredScopes.some((scope) => !scopes.includes(scope as AgentScope))) {
+    throw new Error("INSUFFICIENT_SCOPE: OAuth MCP session lacks a required scope.");
+  }
+  return {
+    actorType: "agent" as const,
+    authorId: author._id as GenericId<"users">,
+    authorSubject,
+    authorEmail,
+    agentLabel: "Clerk OAuth MCP",
+    scopes,
+  };
+}
+
 async function lookupHumanCode(
   ctx: MutationCtx,
   authorSubject: string,

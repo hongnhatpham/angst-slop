@@ -32,6 +32,7 @@ export const AGENT_API_ERRORS = {
   DEVICE_REQUEST_DENIED: 403,
   CROSS_SITE_REQUEST: 403,
   ORIGIN_REQUIRED: 403,
+  ORIGIN_NOT_ALLOWED: 403,
   NOT_FOUND: 403,
   RESOURCE_NOT_FOUND: 404,
   TAXONOMY_NOT_FOUND: 404,
@@ -87,6 +88,7 @@ export const AGENT_API_ERRORS = {
   REVISION_CONFLICT: 409,
   SLUG_CONFLICT: 409,
   IDEMPOTENCY_CONFLICT: 409,
+  REVERT_CONFLICT: 409,
   TAXONOMY_KIND_CONFLICT: 409,
   ORDER_MISMATCH: 409,
   AGENT_TASK_REQUEST_TOO_LARGE: 413,
@@ -97,6 +99,7 @@ export const AGENT_API_ERRORS = {
   CMS_NOT_CONFIGURED: 503,
   CONVEX_TOKEN_UNAVAILABLE: 503,
   AGENT_SESSIONS_NOT_CONFIGURED: 503,
+  AGENT_MCP_NOT_CONFIGURED: 503,
   PENDING_REQUEST_LIMIT: 503,
 } as const;
 
@@ -591,6 +594,65 @@ export const agentApiSchemas = {
       replayed: { type: "boolean" },
     },
   },
+  AgentTaskAffectedRecord: {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    type: "object",
+    additionalProperties: false,
+    required: ["resource", "id", "created", "resultingRevision"],
+    properties: {
+      resource: { enum: ["taxonomy", "series", "story", "chapter"] },
+      id: identifier,
+      created: { type: "boolean" },
+      beforeRevision: revision,
+      resultingRevision: revision,
+    },
+  },
+  LatestAgentTask: {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    type: "object",
+    additionalProperties: false,
+    required: ["agentTaskId", "label", "kind", "source", "status", "completedAt", "canRevert", "affectedRecords"],
+    properties: {
+      agentTaskId: identifier,
+      label: { type: "string" },
+      kind: { enum: ["command", "package"] },
+      source: { enum: ["author-cookie", "delegated"] },
+      status: { enum: ["completed", "reverted"] },
+      completedAt: { type: "integer" },
+      canRevert: { type: "boolean" },
+      affectedRecords: {
+        type: "array",
+        maxItems: 200,
+        items: { $ref: "#/components/schemas/AgentTaskAffectedRecord" },
+      },
+    },
+  },
+  AgentTaskRevert: {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    type: "object",
+    additionalProperties: false,
+    required: ["agentTaskId", "status", "revertedAt", "affectedRecords"],
+    properties: {
+      agentTaskId: identifier,
+      status: { const: "reverted" },
+      revertedAt: { type: "integer" },
+      affectedRecords: {
+        type: "array",
+        maxItems: 200,
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["resource", "id", "action"],
+          properties: {
+            resource: { enum: ["taxonomy", "series", "story", "chapter"] },
+            id: identifier,
+            action: { enum: ["restored", "deleted"] },
+            revision,
+          },
+        },
+      },
+    },
+  },
   Page: {
     $schema: "https://json-schema.org/draft/2020-12/schema",
     type: "object",
@@ -940,12 +1002,63 @@ export function openApiDocument(servers: AgentApiServers, runtime: AgentApiRunti
       responses: writeResponses(runtime, "AgentPackageStaged"),
     },
   };
+  paths["/agent-tasks/latest"] = {
+    get: {
+      operationId: "getLatestAgentTask",
+      summary: "Inspect only the newest AI content task and its revert eligibility",
+      security: readSecurity,
+      responses: {
+        "200": {
+          description: "Newest task, or null when no task exists",
+          content: {
+            "application/json": {
+              schema: {
+                oneOf: [
+                  { $ref: "#/components/schemas/LatestAgentTask" },
+                  { type: "null" },
+                ],
+              },
+            },
+          },
+        },
+        ...errorResponsesFor(runtime === "author-cookie"
+          ? ["HOST_MISMATCH", "AUTH_REQUIRED", "AUTHOR_REQUIRED", "CROSS_SITE_REQUEST", "CMS_NOT_CONFIGURED", "CONVEX_TOKEN_UNAVAILABLE"]
+          : ["AUTH_REQUIRED", "INVALID_AGENT_SESSION", "AGENT_SESSION_REVOKED", "AGENT_SESSION_EXPIRED", "AGENT_SESSION_NOT_FOUND", "AUTHOR_REQUIRED", "INSUFFICIENT_SCOPE", "AGENT_SESSIONS_NOT_CONFIGURED"]),
+      },
+    },
+  };
+  paths["/agent-tasks/latest/revert"] = {
+    post: {
+      operationId: "revertLatestAgentTask",
+      summary: "Atomically revert only the newest AI content task",
+      description: "Fails with REVERT_CONFLICT if the newest task is already reverted, content drifted, or a created record is unsafe to remove. Older tasks never become eligible.",
+      security: readSecurity,
+      requestBody: {
+        required: true,
+        content: {
+          "application/json": {
+            schema: { type: "object", additionalProperties: false },
+          },
+        },
+      },
+      responses: {
+        "200": successResponse("Latest AI task reverted", "AgentTaskRevert"),
+        ...errorResponsesFor([
+          "REVERT_CONFLICT", "INVALID_JSON", "INVALID_JSON_BODY", "UNKNOWN_FIELD",
+          "REQUEST_TOO_LARGE", "JSON_REQUIRED",
+          ...(runtime === "author-cookie"
+            ? ["HOST_MISMATCH", "AUTH_REQUIRED", "AUTHOR_REQUIRED", "CROSS_SITE_REQUEST", "ORIGIN_REQUIRED", "CMS_NOT_CONFIGURED", "CONVEX_TOKEN_UNAVAILABLE"]
+            : ["AUTH_REQUIRED", "INVALID_AGENT_SESSION", "AGENT_SESSION_REVOKED", "AGENT_SESSION_EXPIRED", "AGENT_SESSION_NOT_FOUND", "AUTHOR_REQUIRED", "INSUFFICIENT_SCOPE", "AGENT_SESSIONS_NOT_CONFIGURED"]),
+        ]),
+      },
+    },
+  };
   return {
     openapi: "3.1.1",
     info: {
       title: "Haunted Letterbox Agent API",
       version: "1.0.0",
-      description: "Phase 4 editorial reads, routine commands, package validation/execution, and optional change-set staging. Publishing, media, comments, MCP, revert, and social administration are not exposed.",
+      description: "Editorial reads, routine commands, package validation/execution, optional change-set staging, delegated Streamable HTTP MCP, and bounded latest-task recovery. Publishing, media, comments, and social administration are not exposed.",
     },
     servers: runtime === "author-cookie"
       ? [{ url: servers.cookieBaseUrl, description: "Author Clerk cookie session" }]
@@ -972,16 +1085,21 @@ export function agentCapabilities(servers: AgentApiServers, runtime: AgentApiRun
     url: servers.cookieBaseUrl,
     authentication: "Existing signed-in Clerk author cookie plus current author allowlist",
     scopes: ["content:read", "content:write"],
-    operations: ["discovery", "editorialReads", "routineCommands", "packageValidation", "packageExecution", "packageStaging"],
+    operations: ["discovery", "editorialReads", "routineCommands", "packageValidation", "packageExecution", "packageStaging", "latestTaskRecovery"],
   } as const;
   const delegatedServer = {
     url: servers.delegatedBaseUrl,
     authentication: "Authorization: Bearer <approved opaque device/session secret>",
     scopes: ["content:read", "content:write"],
-    operations: ["discovery", "deviceAuthorization", "editorialReads", "routineCommands", "packageValidation", "packageExecution", "packageStaging"],
+    operations: ["discovery", "deviceAuthorization", "mcp", "editorialReads", "routineCommands", "packageValidation", "packageExecution", "packageStaging", "latestTaskRecovery"],
     device: {
       create: `${servers.delegatedBaseUrl}/device/requests`,
       poll: `${servers.delegatedBaseUrl}/device/poll`,
+    },
+    mcp: {
+      url: `${servers.cookieBaseUrl}/mcp`,
+      transport: "Streamable HTTP (stateless JSON response mode)",
+      authentication: "Clerk OAuth for standard MCP clients, or an approved delegated bearer session",
     },
   } as const;
   return {
@@ -1010,8 +1128,18 @@ export function agentCapabilities(servers: AgentApiServers, runtime: AgentApiRun
       writes: true,
       commands: [...AGENT_WRITE_COMMANDS],
       packages: ["validate", "execute", "stage"],
+      revert: {
+        available: true,
+        policy: "Only the newest completed AI task; any drift conflicts atomically; older tasks never become eligible",
+      },
+      mcp: {
+        available: true,
+        url: `${servers.cookieBaseUrl}/mcp`,
+        transport: "streamable-http",
+        authorization: "Clerk OAuth 2.1 discovery with dynamic client registration, or delegated device bearer",
+      },
       publishing: false,
-      excluded: ["publish", "mcp", "revert", "media", "comments", "socialAccounts", "arbitraryTables"],
+      excluded: ["publish", "media", "comments", "socialAccounts", "arbitraryTables"],
     },
     scopes: [...AGENT_API_EXPOSED_SCOPES],
     limits: {
@@ -1184,6 +1312,39 @@ function writeResponses(
       },
     ])),
   };
+}
+
+function errorResponsesFor(codes: readonly string[]) {
+  const byStatus = new Map<number, string[]>();
+  for (const code of codes) {
+    const status = agentApiStatusForCode(code);
+    const existing = byStatus.get(status) ?? [];
+    if (!existing.includes(code)) existing.push(code);
+    byStatus.set(status, existing);
+  }
+  return Object.fromEntries([...byStatus.entries()].map(([status, statusCodes]) => [
+    String(status),
+    {
+      description: `Agent endpoint error (${status})`,
+      content: {
+        "application/json": {
+          schema: {
+            type: "object",
+            additionalProperties: false,
+            required: ["error"],
+            properties: {
+              error: {
+                type: "object",
+                additionalProperties: false,
+                required: ["code"],
+                properties: { code: { type: "string", enum: statusCodes } },
+              },
+            },
+          },
+        },
+      },
+    },
+  ]));
 }
 
 function errorResponse(description: string) {

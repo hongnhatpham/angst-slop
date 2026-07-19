@@ -11,6 +11,11 @@ import {
   stageDelegatedPackage,
   validateDelegatedPackage,
 } from "./agentWriteHttp";
+import { handleAgentMcp, rejectAgentMcpMethod } from "./agentMcpHttp";
+import {
+  getLatestDelegatedAgentTask,
+  revertLatestDelegatedAgentTask,
+} from "./agentRevertHttp";
 
 const http = httpRouter();
 
@@ -36,6 +41,31 @@ http.route({
   path: "/api/agent/v1/openapi.json",
   method: "GET",
   handler: getAgentOpenApi,
+});
+
+http.route({
+  path: "/api/agent/v1/mcp",
+  method: "POST",
+  handler: handleAgentMcp,
+});
+for (const method of ["GET", "DELETE"] as const) {
+  http.route({
+    path: "/api/agent/v1/mcp",
+    method,
+    handler: rejectAgentMcpMethod,
+  });
+}
+
+http.route({
+  path: "/api/agent/v1/agent-tasks/latest",
+  method: "GET",
+  handler: getLatestDelegatedAgentTask,
+});
+
+http.route({
+  path: "/api/agent/v1/agent-tasks/latest/revert",
+  method: "POST",
+  handler: revertLatestDelegatedAgentTask,
 });
 
 http.route({

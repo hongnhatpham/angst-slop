@@ -14,6 +14,35 @@ routine commands, package validation/execution, and optional staging. Neither im
 that a cookie works on the Convex origin or that a bearer works on the site
 origin.
 
+The site server exposes the hosted MCP endpoint at
+`POST /api/agent/v1/mcp` using stateless
+Streamable HTTP in JSON-response mode. Standard clients discover Clerk OAuth
+2.1 through RFC 9728 protected-resource metadata and Clerk authorization-server
+metadata; the endpoint also accepts the same approved delegated device bearer.
+The site edge validates `Origin`, bounds the JSON body, verifies OAuth, and
+forwards a short-lived HMAC assertion to Convex. Convex rechecks the current
+author allowlist and effective `content:read`/`content:write` scope inside each
+content transaction. The MCP adapter calls the same canonical read, command,
+validation, execution, staging, and revert functions; it is not a second
+content API.
+Its discoverable `content_contract` tool/resource embeds the concise capability
+contract plus the complete runtime-specific OpenAPI/JSON Schemas,
+while `content_read`, `content_command`, and the three package tools provide the
+bounded agent-facing operations. `latest_agent_task` and
+`revert_latest_agent_task` expose the same deliberately narrow recovery path
+described below. MCP does not add publishing permissions.
+
+OAuth MCP requires Clerk dynamic client registration and the consent screen to
+be enabled for the deployment. `AGENT_MCP_BRIDGE_SECRET` must contain the same
+strong value in the site and Convex environments. Browser-origin MCP clients
+must be explicitly listed in `AGENT_MCP_ALLOWED_ORIGINS`; requests without an
+`Origin` header remain valid for desktop agents.
+Clerk OAuth clients must also be explicitly listed by client ID in
+`AGENT_MCP_ALLOWED_CLIENT_IDS`. OAuth proves the signed-in author identity; this
+allowlist is the separate approval boundary for which agent applications may
+receive routine `content:read` and `content:write` access. OAuth never grants
+publishing access.
+
 The concise contract includes `runtime` and one active `server` authentication
 boundary. Its `servers` object is explicitly a cross-runtime connection
 directory, not a claim that either credential works on both origins.
@@ -108,5 +137,21 @@ transaction limits (`413`), non-JSON bodies (`415`), contract validation
 (`422`), and unavailable configuration (`503`). Raw backend messages are not
 returned.
 
-Publishing or scheduling, MCP, revert, media, comments, social
+## Revert the latest AI task
+
+- `GET /agent-tasks/latest` returns only the newest completed or reverted AI
+  content task and its `canRevert` state.
+- `POST /agent-tasks/latest/revert` accepts the exact empty JSON object `{}` and
+  reverts only that newest task.
+
+The revert checks every affected aggregate still has the revision produced by
+the task before making any write. Updated records, relationships, and chapter
+prose are restored atomically; records created by the task are removed only
+when they are still unchanged drafts, unpublished and unscheduled, and have no
+references outside the same task. Any drift or unsafe removal returns
+`REVERT_CONFLICT` and writes nothing. A successful revert marks that task
+reverted; it does not expose an older task as the next undo target. This is a
+single safety valve, not a general content-history interface.
+
+Publishing or scheduling, media, comments, social
 accounts, and arbitrary table/query access are not exposed by this phase.

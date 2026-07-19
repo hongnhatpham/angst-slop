@@ -7,7 +7,7 @@ import {
   type AgentContentPackage,
 } from "../src/lib/agent-write";
 import { requireAuthorUser } from "./authorAuth";
-import { resolveDelegatedActor } from "./agentSessions";
+import { resolveDelegatedActor, resolveMcpOauthActor } from "./agentSessions";
 import {
   agentTaskLookupKey,
   canonicalAgentTaskChecksum,
@@ -45,6 +45,18 @@ export const stagePackageForDelegated = internalMutationGeneric({
       authorSubject: author.authorSubject,
       source: "delegated",
       agentSessionId: author.agentSessionId as GenericId<"agentSessions">,
+    }, args.request);
+  },
+});
+
+export const stagePackageForMcpOauth = internalMutationGeneric({
+  args: { authorSubject: v.string(), request: v.any() },
+  handler: async (ctx, args) => {
+    const author = await resolveMcpOauthActor(ctx, args.authorSubject, ["content:write"]);
+    return stagePackage(ctx, {
+      authorId: author.authorId,
+      authorSubject: author.authorSubject,
+      source: "delegated",
     }, args.request);
   },
 });

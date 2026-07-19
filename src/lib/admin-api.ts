@@ -53,7 +53,7 @@ export async function authorizeAdminApi(
 
 export async function readAdminJson(request: Request, maxBytes = ADMIN_API_MAX_BODY_BYTES) {
   const reader = request.body?.getReader();
-  if (!reader) return {};
+  if (!reader) throw new AdminApiError("INVALID_JSON", 400);
   const chunks: Uint8Array[] = [];
   let length = 0;
   while (true) {

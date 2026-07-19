@@ -72,7 +72,7 @@ export function agentServers(request: Request): AgentApiServers {
   };
 }
 
-function delegatedAgentBaseUrl() {
+export function delegatedAgentBaseUrl() {
   const explicit = process.env.NEXT_PUBLIC_CONVEX_SITE_URL?.trim();
   if (explicit) return `${safeOrigin(explicit)}${AGENT_API_PREFIX}`;
   const deployment = process.env.NEXT_PUBLIC_CONVEX_URL?.trim();

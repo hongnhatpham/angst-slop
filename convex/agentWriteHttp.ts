@@ -153,7 +153,7 @@ export async function readAgentWriteJson(request: Request) {
   }
 }
 
-function delegatedDeviceDigest(request: Request) {
+export function delegatedDeviceDigest(request: Request) {
   const header = request.headers.get("authorization");
   if (!header) throw new AgentWriteHttpError("AUTH_REQUIRED");
   const match = /^Bearer ([^\s,]+)$/.exec(header);

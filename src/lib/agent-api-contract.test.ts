@@ -61,9 +61,14 @@ describe("canonical agent API contract", () => {
       publishing: false,
     });
     expect(contract.capabilities.commands).toContain("chapter.reorder");
-    expect(contract.capabilities.excluded).toEqual(expect.arrayContaining([
-      "publish", "mcp", "revert",
-    ]));
+    expect(contract.capabilities.mcp).toMatchObject({
+      available: true,
+      transport: "streamable-http",
+    });
+    expect(contract.capabilities.excluded).toContain("publish");
+    expect(contract.capabilities.excluded).not.toContain("mcp");
+    expect(contract.capabilities.revert.available).toBe(true);
+    expect(contract.capabilities.excluded).not.toContain("revert");
     expect(contract.scopes).toEqual(["content:read", "content:write"]);
     expect(contract.servers.delegated.device.create)
       .toBe("https://deployment.convex.site/api/agent/v1/device/requests");
@@ -212,6 +217,13 @@ describe("canonical agent API contract", () => {
     expect(cookieText).not.toContain("INVALID_AGENT_SESSION");
     expect(delegatedText).toContain("INVALID_AGENT_SESSION");
     expect(delegatedText).not.toContain("ORIGIN_REQUIRED");
+  });
+
+  it("documents author request guards on latest-task reads", () => {
+    const cookie = openApiDocument(servers, "author-cookie");
+    const latest = JSON.stringify(cookie.paths["/agent-tasks/latest"]);
+    expect(latest).toContain("HOST_MISMATCH");
+    expect(latest).toContain("CROSS_SITE_REQUEST");
   });
 
   it("documents every reachable device endpoint response status", () => {
