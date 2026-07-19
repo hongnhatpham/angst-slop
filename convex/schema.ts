@@ -117,6 +117,8 @@ export default defineSchema({
     latestPublishedAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
+    // Optional keeps pre-change-set production documents readable. Missing is revision 0.
+    revision: v.optional(v.number()),
   })
     .index("by_slug", ["slug"])
     .index("by_status", ["status"])
@@ -149,6 +151,8 @@ export default defineSchema({
     publishedAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
+    // Covers both this row and its chapterBlocks.
+    revision: v.optional(v.number()),
   })
     .index("by_story_slug", ["storyId", "slug"])
     .index("by_story_status_order", ["storyId", "status", "sortOrder"])
@@ -204,6 +208,38 @@ export default defineSchema({
     .index("by_chapter", ["chapterId"])
     .index("by_story_status", ["storyId", "status"])
     .index("by_status_scheduled_for", ["status", "scheduledFor"]),
+
+  contentChangeSets: defineTable({
+    authorSubject: v.string(),
+    idempotencyKey: v.string(),
+    checksum: v.string(),
+    label: v.string(),
+    schemaVersion: v.number(),
+    status: v.union(v.literal("draft"), v.literal("validated"), v.literal("applied"), v.literal("superseded")),
+    createdAt: v.number(),
+    validatedAt: v.optional(v.number()),
+    appliedAt: v.optional(v.number()),
+    validation: v.optional(v.any()),
+    result: v.optional(v.any()),
+  })
+    .index("by_author_idempotency", ["authorSubject", "idempotencyKey"])
+    .index("by_author_created", ["authorSubject", "createdAt"]),
+
+  contentChangeSetOperations: defineTable({
+    changeSetId: v.id("contentChangeSets"),
+    order: v.number(),
+    operationId: v.string(),
+    targetType: v.union(v.literal("story"), v.literal("chapter")),
+    targetId: v.string(),
+    expectedRevision: v.number(),
+    patch: v.any(),
+    before: v.optional(v.any()),
+    after: v.optional(v.any()),
+    validation: v.optional(v.any()),
+    appliedRevision: v.optional(v.number()),
+  })
+    .index("by_change_set_order", ["changeSetId", "order"])
+    .index("by_change_set_target", ["changeSetId", "targetId"]),
 
   comments: defineTable({
     seriesId: v.optional(v.id("series")),

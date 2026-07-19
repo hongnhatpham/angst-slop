@@ -532,7 +532,7 @@ export const upsertStory = mutationGeneric({
 
     let storyId = args.id;
     if (storyId) {
-      await ctx.db.patch(storyId, patch);
+      await ctx.db.patch(storyId, { ...patch, revision: revisionOf(existing) + 1 });
       if (args.removeCover && existing) {
         await deleteCoverAsset(
           ctx,
@@ -542,6 +542,7 @@ export const upsertStory = mutationGeneric({
     } else {
       storyId = await ctx.db.insert("stories", stripUndefined({
         ...patch,
+        revision: 1,
         sortOrder: now,
         publishedAt: isPublicStoryStatus(args.status) ? now : undefined,
         latestPublishedAt: undefined,
@@ -604,10 +605,11 @@ export const upsertChapterDraft = mutationGeneric({
 
     let chapterId = args.id;
     if (chapterId) {
-      await ctx.db.patch(chapterId, patch);
+      await ctx.db.patch(chapterId, { ...patch, revision: revisionOf(existing) + 1 });
     } else {
       chapterId = await ctx.db.insert("chapters", stripUndefined({
         ...patch,
+        revision: 1,
         createdAt: now,
       }));
     }
@@ -644,7 +646,11 @@ export const reorderChapters = mutationGeneric({
       if (!chapter) {
         throw new Error("ORDER_MISMATCH: ordered chapter not found.");
       }
-      await ctx.db.patch(chapterId, { sortOrder: index + 1, updatedAt: now });
+      await ctx.db.patch(chapterId, {
+        sortOrder: index + 1,
+        updatedAt: now,
+        revision: revisionOf(chapter) + 1,
+      });
     }
     return { ok: true };
   },
@@ -708,6 +714,7 @@ export const scheduleChapter = mutationGeneric({
       status: "scheduled",
       scheduledFor: args.scheduledFor,
       updatedAt: now,
+      revision: revisionOf(chapter) + 1,
     });
     return { ok: true, scheduledPublishId };
   },
@@ -827,6 +834,7 @@ async function publishChapter(
     scheduledFor: undefined,
     publishedAt,
     updatedAt: publishedAt,
+    revision: revisionOf(chapter) + 1,
   });
   const storyId = optionalId(chapter, "storyId") as GenericId<"stories"> | undefined;
   if (storyId) {
@@ -839,7 +847,7 @@ async function publishChapter(
       publishPatch.status = "ongoing";
       publishPatch.publishedAt = optionalNumberField(story, "publishedAt") ?? publishedAt;
     }
-    await ctx.db.patch(storyId, publishPatch);
+    await ctx.db.patch(storyId, { ...publishPatch, revision: revisionOf(story) + 1 });
   }
 }
 
@@ -1320,6 +1328,10 @@ function optionalStringField(doc: Doc | null | undefined, key: string) {
 function optionalNumberField(doc: Doc | null | undefined, key: string) {
   const value = doc?.[key];
   return typeof value === "number" ? value : undefined;
+}
+
+function revisionOf(doc: Doc | null | undefined) {
+  return optionalNumberField(doc, "revision") ?? 0;
 }
 
 function optionalId(doc: Doc | null | undefined, key: string) {
