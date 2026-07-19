@@ -94,6 +94,8 @@ export default defineSchema({
     sortOrder: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
+    // Optional keeps existing production documents readable. Missing is revision 0.
+    revision: v.optional(v.number()),
   })
     .index("by_slug", ["slug"])
     .index("by_status", ["status"])
@@ -188,6 +190,8 @@ export default defineSchema({
     authorNote: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),
+    // Optional keeps existing production documents readable. Missing is revision 0.
+    revision: v.optional(v.number()),
   })
     .index("by_slug", ["slug"])
     .index("by_kind_slug", ["kind", "slug"])

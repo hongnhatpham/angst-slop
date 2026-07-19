@@ -18,6 +18,13 @@ import {
   type ContentStatus,
 } from "../src/lib/cms-rules";
 import { validateCommentBody } from "../src/lib/comments";
+import {
+  reorderChaptersCommand,
+  upsertChapterContentCommand,
+  upsertSeriesCommand,
+  upsertStoryCommand,
+  upsertTaxonomyCommand,
+} from "./editorialCommands";
 
 type QueryCtx = GenericQueryCtx<GenericDataModel>;
 type MutationCtx = GenericMutationCtx<GenericDataModel>;
@@ -91,6 +98,7 @@ export const getDashboard = queryGeneric({
     const cmsSeries = seriesDocs
       .map((doc) => ({
         id: String(doc._id),
+        revision: revisionOf(doc),
         title: stringField(doc, "title"),
         slug: stringField(doc, "slug"),
         summary: optionalStringField(doc, "description") ?? "",
@@ -105,6 +113,7 @@ export const getDashboard = queryGeneric({
     const cmsTags = tagDocs
       .map((doc) => ({
         id: String(doc._id),
+        revision: revisionOf(doc),
         kind: enumString(doc, "kind", "genre"),
         name: stringField(doc, "name"),
         label: stringField(doc, "name"),
@@ -365,34 +374,7 @@ export const upsertSeries = mutationGeneric({
   },
   handler: async (ctx, args) => {
     const { userId } = await requireAuthorUser(ctx);
-    const now = Date.now();
-    const slug = normalizeSlug(args.slug);
-    if (!slug) {
-      throw new Error("SLUG_REQUIRED: series slug is required.");
-    }
-    const title = requiredText(args.title, "TITLE_REQUIRED: series title is required.");
-    await assertSlugAvailable(ctx, "series", slug, args.id);
-
-    const patch = {
-      authorId: userId,
-      title,
-      slug,
-      description: cleanOptional(args.summary),
-      status: args.status,
-      updatedAt: now,
-    };
-
-    if (args.id) {
-      await ctx.db.patch(args.id, patch);
-      return { id: args.id, slug };
-    }
-
-    const id = await ctx.db.insert("series", stripUndefined({
-      ...patch,
-      sortOrder: now,
-      createdAt: now,
-    }));
-    return { id, slug };
+    return upsertSeriesCommand(ctx, { authorId: userId }, args);
   },
 });
 
@@ -407,31 +389,7 @@ export const upsertTag = mutationGeneric({
   },
   handler: async (ctx, args) => {
     const { userId } = await requireAuthorUser(ctx);
-    const now = Date.now();
-    const slug = normalizeSlug(args.slug);
-    if (!slug) {
-      throw new Error("SLUG_REQUIRED: tag slug is required.");
-    }
-    const name = requiredText(args.name, "NAME_REQUIRED: tag name is required.");
-    await assertSlugAvailable(ctx, "tags", slug, args.id);
-
-    const patch = {
-      authorId: userId,
-      kind: args.kind,
-      name,
-      slug,
-      description: cleanOptional(args.description),
-      authorNote: cleanOptional(args.authorNote),
-      updatedAt: now,
-    };
-
-    if (args.id) {
-      await ctx.db.patch(args.id, patch);
-      return { id: args.id, slug };
-    }
-
-    const id = await ctx.db.insert("tags", stripUndefined({ ...patch, createdAt: now }));
-    return { id, slug };
+    return upsertTaxonomyCommand(ctx, { authorId: userId }, args);
   },
 });
 
@@ -489,69 +447,7 @@ export const upsertStory = mutationGeneric({
   },
   handler: async (ctx, args) => {
     const { userId } = await requireAuthorUser(ctx);
-    const now = Date.now();
-    const slug = normalizeSlug(args.slug);
-    if (!slug) {
-      throw new Error("SLUG_REQUIRED: story slug is required.");
-    }
-    const title = requiredText(args.title, "TITLE_REQUIRED: story title is required.");
-    const synopsis = requiredText(
-      args.synopsis,
-      "SYNOPSIS_REQUIRED: story synopsis is required.",
-    );
-    await assertSlugAvailable(ctx, "stories", slug, args.id);
-
-    const seriesId = args.seriesSlug
-      ? await findIdBySlug(ctx, "series", normalizeSlug(args.seriesSlug))
-      : undefined;
-    if (args.seriesSlug && !seriesId) {
-      throw new Error("SERIES_NOT_FOUND: selected series was not found.");
-    }
-
-    const tagIds = await tagIdsForSlugs(ctx, args.tagSlugs);
-    const warningTagIds = await tagIdsForSlugs(ctx, args.warningSlugs, "warning");
-    const existing = args.id ? await getDoc(ctx, args.id) : null;
-    const coverAssetId = args.removeCover
-      ? undefined
-      : args.coverAssetId ?? optionalId(existing, "coverAssetId");
-
-    const patch = {
-      authorId: userId,
-      seriesId,
-      coverAssetId,
-      title,
-      slug,
-      subtitle: cleanOptional(args.subtitle),
-      synopsis,
-      status: args.status,
-      featured: args.featured,
-      tagIds,
-      warningTagIds,
-      updatedAt: now,
-    };
-
-    let storyId = args.id;
-    if (storyId) {
-      await ctx.db.patch(storyId, { ...patch, revision: revisionOf(existing) + 1 });
-      if (args.removeCover && existing) {
-        await deleteCoverAsset(
-          ctx,
-          optionalId(existing, "coverAssetId") as GenericId<"coverAssets"> | undefined,
-        );
-      }
-    } else {
-      storyId = await ctx.db.insert("stories", stripUndefined({
-        ...patch,
-        revision: 1,
-        sortOrder: now,
-        publishedAt: isPublicStoryStatus(args.status) ? now : undefined,
-        latestPublishedAt: undefined,
-        createdAt: now,
-      }));
-    }
-
-    await rewriteStoryTags(ctx, storyId, tagIds, warningTagIds, now);
-    return { id: storyId, slug };
+    return upsertStoryCommand(ctx, { authorId: userId }, args);
   },
 });
 
@@ -567,55 +463,7 @@ export const upsertChapterDraft = mutationGeneric({
   },
   handler: async (ctx, args) => {
     const { userId } = await requireAuthorUser(ctx);
-    const now = Date.now();
-    const story = await findBySlug(ctx, "stories", normalizeSlug(args.storySlug));
-    if (!story) {
-      throw new Error("STORY_NOT_FOUND: story was not found.");
-    }
-
-    const slug = normalizeSlug(args.slug);
-    if (!slug) {
-      throw new Error("SLUG_REQUIRED: chapter slug is required.");
-    }
-    const title = requiredText(
-      args.title,
-      "TITLE_REQUIRED: chapter title is required.",
-    );
-    await assertChapterSlugAvailable(ctx, String(story._id), slug, args.id);
-
-    const existing = args.id ? await getDoc(ctx, args.id) : null;
-    if (existing && idString(existing, "storyId") !== String(story._id)) {
-      throw new Error("CHAPTER_STORY_MISMATCH: chapter does not belong to this story.");
-    }
-    const sortOrder =
-      optionalNumberField(existing, "sortOrder") ??
-      nextChapterSortOrder(await chaptersForStory(ctx, String(story._id)));
-
-    const patch = {
-      storyId: story._id as GenericId<"stories">,
-      authorId: userId,
-      title,
-      slug,
-      summary: cleanOptional(args.summary),
-      status: enumString(existing, "status", "draft"),
-      sortOrder,
-      wordCount: args.wordCount,
-      updatedAt: now,
-    };
-
-    let chapterId = args.id;
-    if (chapterId) {
-      await ctx.db.patch(chapterId, { ...patch, revision: revisionOf(existing) + 1 });
-    } else {
-      chapterId = await ctx.db.insert("chapters", stripUndefined({
-        ...patch,
-        revision: 1,
-        createdAt: now,
-      }));
-    }
-
-    await rewriteChapterBlocks(ctx, chapterId, String(story._id), args.blocks, now);
-    return { id: chapterId, slug };
+    return upsertChapterContentCommand(ctx, { authorId: userId }, args);
   },
 });
 
@@ -625,34 +473,8 @@ export const reorderChapters = mutationGeneric({
     chapterIds: v.array(v.id("chapters")),
   },
   handler: async (ctx, args) => {
-    await requireAuthorUser(ctx);
-    const story = await findBySlug(ctx, "stories", normalizeSlug(args.storySlug));
-    if (!story) {
-      throw new Error("STORY_NOT_FOUND: story was not found.");
-    }
-    const chapters = await chaptersForStory(ctx, String(story._id));
-    if (chapters.length !== args.chapterIds.length) {
-      throw new Error("ORDER_MISMATCH: every chapter must be included.");
-    }
-    const uniqueIds = new Set(args.chapterIds.map(String));
-    if (uniqueIds.size !== args.chapterIds.length) {
-      throw new Error("ORDER_MISMATCH: chapter order cannot contain duplicates.");
-    }
-    const chapterById = new Map(chapters.map((chapter) => [String(chapter._id), chapter]));
-    const now = Date.now();
-    for (let index = 0; index < args.chapterIds.length; index += 1) {
-      const chapterId = args.chapterIds[index];
-      const chapter = chapterById.get(String(chapterId));
-      if (!chapter) {
-        throw new Error("ORDER_MISMATCH: ordered chapter not found.");
-      }
-      await ctx.db.patch(chapterId, {
-        sortOrder: index + 1,
-        updatedAt: now,
-        revision: revisionOf(chapter) + 1,
-      });
-    }
-    return { ok: true };
+    const { userId } = await requireAuthorUser(ctx);
+    return reorderChaptersCommand(ctx, { authorId: userId }, args);
   },
 });
 
@@ -781,6 +603,7 @@ async function storyDto(
     sortOrder: optionalNumberField(chapter, "sortOrder") ?? index + 1,
     position: index + 1,
     wordCount: optionalNumberField(chapter, "wordCount"),
+    revision: revisionOf(chapter),
     scheduledFor: isoOptional(chapter, "scheduledFor"),
     publishedAt: isoOptional(chapter, "publishedAt"),
     updatedAt: isoField(chapter, "updatedAt"),
@@ -789,6 +612,7 @@ async function storyDto(
 
   return {
     id: String(story._id),
+    revision: revisionOf(story),
     title: storyTitle,
     slug: storySlug,
     subtitle: optionalStringField(story, "subtitle") ?? "",
@@ -848,71 +672,6 @@ async function publishChapter(
       publishPatch.publishedAt = optionalNumberField(story, "publishedAt") ?? publishedAt;
     }
     await ctx.db.patch(storyId, { ...publishPatch, revision: revisionOf(story) + 1 });
-  }
-}
-
-async function rewriteChapterBlocks(
-  ctx: MutationCtx,
-  chapterId: GenericId<"chapters">,
-  storyId: string,
-  blocks: ChapterBlockDto[],
-  now: number,
-) {
-  const current = (await collect(ctx, "chapterBlocks")).filter(
-    (block) => idString(block, "chapterId") === String(chapterId),
-  );
-  for (const block of current) {
-    await ctx.db.delete(block._id);
-  }
-
-  for (let index = 0; index < blocks.length; index += 1) {
-    const block = blocks[index];
-    await ctx.db.insert(
-      "chapterBlocks",
-      stripUndefined({
-        chapterId,
-        storyId: storyId as GenericId<"stories">,
-        sortOrder: index + 1,
-        kind: block.type === "sceneBreak" ? "sceneBreak" : block.type,
-        spans: block.type === "sceneBreak" ? undefined : block.spans,
-        text: block.type === "sceneBreak" ? undefined : block.text,
-        createdAt: now,
-        updatedAt: now,
-      }),
-    );
-  }
-}
-
-async function rewriteStoryTags(
-  ctx: MutationCtx,
-  storyId: GenericId<"stories">,
-  tagIds: GenericId<"tags">[],
-  warningTagIds: GenericId<"tags">[],
-  now: number,
-) {
-  const current = (await collect(ctx, "storyTags")).filter(
-    (row) => idString(row, "storyId") === String(storyId),
-  );
-  for (const row of current) {
-    await ctx.db.delete(row._id);
-  }
-
-  for (const tagId of tagIds) {
-    const tag = await getDoc(ctx, tagId);
-    await ctx.db.insert("storyTags", {
-      storyId,
-      tagId,
-      tagKind: enumString(tag, "kind", "genre"),
-      createdAt: now,
-    });
-  }
-  for (const tagId of warningTagIds) {
-    await ctx.db.insert("storyTags", {
-      storyId,
-      tagId,
-      tagKind: "warning",
-      createdAt: now,
-    });
   }
 }
 
@@ -1035,86 +794,8 @@ async function buildCoverUrls(ctx: QueryCtx, covers: Doc[]) {
   return new Map(entries.filter((entry): entry is [string, string] => Boolean(entry)));
 }
 
-async function deleteCoverAsset(
-  ctx: MutationCtx,
-  coverAssetId: GenericId<"coverAssets"> | undefined,
-) {
-  if (!coverAssetId) {
-    return;
-  }
-  const cover = await getDoc(ctx, coverAssetId);
-  const storageId = cover
-    ? (optionalId(cover, "storageId") as GenericId<"_storage"> | undefined)
-    : undefined;
-  if (storageId) {
-    await ctx.storage.delete(storageId);
-  }
-  if (cover) {
-    await ctx.db.delete(cover._id);
-  }
-}
-
-async function tagIdsForSlugs(
-  ctx: MutationCtx,
-  slugs: string[],
-  requiredKind?: string,
-) {
-  const tags = await collect(ctx, "tags");
-  return slugs.map((rawSlug) => {
-    const slug = normalizeSlug(rawSlug);
-    const tag = tags.find(
-      (item) =>
-        stringField(item, "slug") === slug &&
-        (!requiredKind || stringField(item, "kind") === requiredKind),
-    );
-    if (!tag) {
-      throw new Error(`TAG_NOT_FOUND: ${slug} was not found.`);
-    }
-    return tag._id as GenericId<"tags">;
-  });
-}
-
-async function assertSlugAvailable(
-  ctx: MutationCtx,
-  table: string,
-  slug: string,
-  ownId?: GenericId<string>,
-) {
-  const conflict = (await collect(ctx, table)).find(
-    (doc) => stringField(doc, "slug") === slug && String(doc._id) !== String(ownId ?? ""),
-  );
-  if (conflict) {
-    throw new Error(`SLUG_CONFLICT: ${table} slug already exists.`);
-  }
-}
-
-async function assertChapterSlugAvailable(
-  ctx: MutationCtx,
-  storyId: string,
-  slug: string,
-  ownId?: GenericId<string>,
-) {
-  const conflict = (await collect(ctx, "chapters")).find(
-    (chapter) =>
-      idString(chapter, "storyId") === storyId &&
-      stringField(chapter, "slug") === slug &&
-      String(chapter._id) !== String(ownId ?? ""),
-  );
-  if (conflict) {
-    throw new Error("SLUG_CONFLICT: chapter slug already exists in this story.");
-  }
-}
-
 async function findBySlug(ctx: QueryCtx | MutationCtx, table: string, slug: string) {
   return (await collect(ctx, table)).find((doc) => stringField(doc, "slug") === slug);
-}
-
-async function findIdBySlug(
-  ctx: QueryCtx | MutationCtx,
-  table: string,
-  slug: string,
-) {
-  return ((await findBySlug(ctx, table, slug))?._id as GenericId<string>) ?? undefined;
 }
 
 async function getDoc(ctx: QueryCtx | MutationCtx, id: GenericId<string>) {
@@ -1129,13 +810,6 @@ async function chaptersForStory(ctx: QueryCtx | MutationCtx, storyId: string) {
   return (await collect(ctx, "chapters"))
     .filter((chapter) => idString(chapter, "storyId") === storyId)
     .sort(bySortOrder);
-}
-
-function nextChapterSortOrder(chapters: Doc[]) {
-  return (
-    Math.max(0, ...chapters.map((chapter) => optionalNumberField(chapter, "sortOrder") ?? 0)) +
-    1
-  );
 }
 
 function blockFromDoc(doc: Doc): ChapterBlockDto {
@@ -1195,10 +869,6 @@ function bySortOrder(first: Doc, second: Doc) {
     (optionalNumberField(first, "sortOrder") ?? first._creationTime) -
     (optionalNumberField(second, "sortOrder") ?? second._creationTime)
   );
-}
-
-function isPublicStoryStatus(status: string) {
-  return status === "ongoing" || status === "completed";
 }
 
 function chapterStatus(chapter: Doc) {

@@ -20,6 +20,7 @@ export type CmsSocialAccount = {
 
 export type CmsSeries = {
   id: string;
+  revision: number;
   title: string;
   slug: string;
   summary: string;
@@ -30,6 +31,7 @@ export type CmsSeries = {
 
 export type CmsTag = {
   id: string;
+  revision: number;
   kind: CmsTagKind;
   name: string;
   label: string;
