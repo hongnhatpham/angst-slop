@@ -1,6 +1,11 @@
-# Production Agent Content Change Sets
+# Production Agent Content Change Sets (Superseded)
 
-Status: Initial update-only implementation complete; awaiting preview acceptance
+This update-only plan has been superseded by
+[`agent-capable-cms-plan.md`](./agent-capable-cms-plan.md). The implemented
+change-set prototype remains useful as the optional staging and preview path,
+but it is not the complete agent-capable CMS.
+
+Status: Superseded; retained as the update-only prototype record
 Owner: Product author  
 Last updated: 2026-07-19
 
