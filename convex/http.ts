@@ -5,6 +5,12 @@ import {
   getAgentOpenApi,
   readDelegatedContent,
 } from "./agentReadHttp";
+import {
+  executeDelegatedCommand,
+  executeDelegatedPackage,
+  stageDelegatedPackage,
+  validateDelegatedPackage,
+} from "./agentWriteHttp";
 
 const http = httpRouter();
 
@@ -30,6 +36,30 @@ http.route({
   path: "/api/agent/v1/openapi.json",
   method: "GET",
   handler: getAgentOpenApi,
+});
+
+http.route({
+  path: "/api/agent/v1/commands",
+  method: "POST",
+  handler: executeDelegatedCommand,
+});
+
+http.route({
+  path: "/api/agent/v1/packages/validate",
+  method: "POST",
+  handler: validateDelegatedPackage,
+});
+
+http.route({
+  path: "/api/agent/v1/packages/execute",
+  method: "POST",
+  handler: executeDelegatedPackage,
+});
+
+http.route({
+  path: "/api/agent/v1/packages/stage",
+  method: "POST",
+  handler: stageDelegatedPackage,
 });
 
 for (const resource of ["taxonomy", "series", "stories", "chapters"]) {

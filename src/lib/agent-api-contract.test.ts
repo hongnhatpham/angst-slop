@@ -3,6 +3,7 @@ import {
   AGENT_API_ERRORS,
   agentApiSchemas,
   agentCapabilities,
+  agentApiStatusForCode,
   openApiDocument,
 } from "./agent-api-contract";
 import { AGENT_READ_FILTERS, AGENT_READ_RESOURCES, AGENT_READ_STATUSES } from "./agent-read";
@@ -26,23 +27,66 @@ describe("canonical agent API contract", () => {
     ]);
     expect(document.paths).toHaveProperty("/taxonomy");
     expect(document.paths).toHaveProperty("/chapters/{id}");
+    expect(document.paths).toHaveProperty("/commands");
+    expect(document.paths).toHaveProperty("/packages/validate");
+    expect(document.paths).toHaveProperty("/packages/execute");
+    expect(document.paths).toHaveProperty("/packages/stage");
+    expect((document.paths["/packages/validate"] as {
+      post: { requestBody: { content: Record<string, { schema: unknown }> } };
+    }).post.requestBody.content["application/json"].schema).toEqual({
+      $ref: "#/components/schemas/AgentContentPackage",
+    });
+    expect((document.paths["/packages/execute"] as {
+      post: { requestBody: { content: Record<string, { schema: unknown }> } };
+    }).post.requestBody.content["application/json"].schema).toEqual({
+      $ref: "#/components/schemas/AgentExecutePackage",
+    });
+    expect((document.paths["/packages/stage"] as {
+      post: { requestBody: { content: Record<string, { schema: unknown }> } };
+    }).post.requestBody.content["application/json"].schema).toEqual({
+      $ref: "#/components/schemas/AgentStagePackage",
+    });
     expect(agentApiSchemas.Chapter.$schema).toBe("https://json-schema.org/draft/2020-12/schema");
     expect(document.components.securitySchemes).toHaveProperty("clerkCookie");
   });
 
-  it("states the read-only capabilities, exact identity rules, and device server", () => {
-    const contract = agentCapabilities(servers);
+  it("states routine write capabilities, exact identity rules, and deferred exclusions", () => {
+    const contract = agentCapabilities(servers, "author-cookie");
+    expect(contract.runtime).toBe("author-cookie");
+    expect(contract.server).toEqual(contract.servers.authorCookie);
     expect(contract.capabilities.reads).toEqual(["taxonomy", "series", "stories", "chapters"]);
     expect(contract.capabilities).toMatchObject({
-      writes: false,
-      commands: false,
-      packages: false,
+      writes: true,
+      packages: ["validate", "execute", "stage"],
       publishing: false,
     });
+    expect(contract.capabilities.commands).toContain("chapter.reorder");
+    expect(contract.capabilities.excluded).toEqual(expect.arrayContaining([
+      "publish", "mcp", "revert",
+    ]));
+    expect(contract.scopes).toEqual(["content:read", "content:write"]);
     expect(contract.servers.delegated.device.create)
       .toBe("https://deployment.convex.site/api/agent/v1/device/requests");
     expect(contract.identity.ids).toContain("Stable Convex record IDs");
     expect(contract.errors).toContainEqual({ code: "AGENT_SESSION_REVOKED", status: 401 });
+  });
+
+  it("selects exactly one active runtime boundary in concise discovery", () => {
+    const cookie = agentCapabilities(servers, "author-cookie");
+    const delegated = agentCapabilities(servers, "delegated");
+    expect(cookie).toMatchObject({
+      runtime: "author-cookie",
+      server: { url: servers.cookieBaseUrl },
+      servers: { directoryOnly: true },
+    });
+    expect(delegated).toMatchObject({
+      runtime: "delegated",
+      server: {
+        url: servers.delegatedBaseUrl,
+        device: { create: `${servers.delegatedBaseUrl}/device/requests` },
+      },
+      servers: { directoryOnly: true },
+    });
   });
 
   it("keeps every OpenAPI list filter in parity with the parser allowlist", () => {
@@ -60,18 +104,30 @@ describe("canonical agent API contract", () => {
     }
   });
 
-  it("encodes device scope dependencies and the UTF-8 Markdown bound", () => {
+  it("exposes only active scopes and UTF-8 Markdown bounds", () => {
     expect(agentApiSchemas.DeviceRequestInput.properties.scopes).toMatchObject({
       uniqueItems: true,
-      items: { enum: ["content:read", "content:write", "publish"] },
+      items: { enum: ["content:read", "content:write"] },
       contains: { const: "content:read" },
       minContains: 1,
     });
-    expect(agentApiSchemas.DeviceRequestInput.allOf[0]).toMatchObject({
-      if: { properties: { scopes: { contains: { const: "publish" } } } },
-      then: { properties: { scopes: { contains: { const: "content:write" } } } },
-    });
     expect(agentApiSchemas.Chapter.properties.bodyMarkdown.description).toContain("UTF-8 bytes");
+    expect(agentApiSchemas.AgentContentPackage.properties.mode).toEqual({
+      enum: ["execute", "stage"],
+    });
+    expect(agentApiSchemas.AgentContentPackage.properties.operations.maxItems).toBe(25);
+    expect(agentApiSchemas.AgentCommandEnvelope.properties.command).toEqual({
+      $ref: "#/components/schemas/AgentSingleWriteCommand",
+    });
+    expect(agentApiSchemas.AgentContentPackage.properties.operations.items.properties.command)
+      .toEqual({ $ref: "#/components/schemas/AgentWriteCommand" });
+    expect(agentApiSchemas.AgentPackageExecution.properties.result.properties.sourceMode)
+      .toEqual({ enum: ["execute", "stage"] });
+    expect(agentApiSchemas.AgentPackageStaged.properties).toMatchObject({
+      status: { const: "validated" },
+      mode: { const: "stage" },
+      replayed: { type: "boolean" },
+    });
   });
 
   it("documents every reachable cookie-read guard error with its status", () => {
@@ -93,6 +149,8 @@ describe("canonical agent API contract", () => {
       .toEqual([{ clerkCookie: [] }]);
     expect(cookie.components.securitySchemes).toHaveProperty("clerkCookie");
     expect(cookie.components.securitySchemes).not.toHaveProperty("agentBearer");
+    expect((cookie.paths["/commands"] as { post: { security: unknown } }).post.security)
+      .toEqual([{ clerkCookie: [] }]);
 
     expect(delegated["x-agent-runtime"]).toBe("delegated");
     expect(delegated.servers).toEqual([expect.objectContaining({ url: servers.delegatedBaseUrl })]);
@@ -101,6 +159,59 @@ describe("canonical agent API contract", () => {
       .toEqual([{ agentBearer: [] }]);
     expect(delegated.components.securitySchemes).toHaveProperty("agentBearer");
     expect(delegated.components.securitySchemes).not.toHaveProperty("clerkCookie");
+    expect((delegated.paths["/packages/execute"] as { post: { security: unknown } }).post.security)
+      .toEqual([{ agentBearer: [] }]);
+  });
+
+  it("schemas execute-only write requests and exact success bodies", () => {
+    const delegated = openApiDocument(servers, "delegated");
+    const command = (delegated.paths["/commands"] as {
+      post: { requestBody: { content: Record<string, { schema: unknown }> }; responses: Record<string, unknown> };
+    }).post;
+    const validate = (delegated.paths["/packages/validate"] as {
+      post: { requestBody: { content: Record<string, { schema: unknown }> }; responses: Record<string, unknown> };
+    }).post;
+    expect(command.requestBody.content["application/json"].schema).toEqual({
+      $ref: "#/components/schemas/AgentCommandEnvelope",
+    });
+    expect(validate.requestBody.content["application/json"].schema).toEqual({
+      $ref: "#/components/schemas/AgentContentPackage",
+    });
+    expect((command.responses["200"] as { content: Record<string, { schema: unknown }> })
+      .content["application/json"].schema).toEqual({
+      $ref: "#/components/schemas/AgentCommandExecution",
+    });
+    expect(agentApiSchemas.AgentPackageValidation.required).toEqual([
+      "valid", "mode", "operationCount", "operationIds",
+    ]);
+    expect(agentApiSchemas.AgentPackageExecution.properties.result.properties.mode)
+      .toEqual({ const: "execute" });
+  });
+
+  it("keeps write error code enums in parity with stable status mapping", () => {
+    for (const runtime of ["author-cookie", "delegated"] as const) {
+      const document = openApiDocument(servers, runtime);
+      const responses = (document.paths["/commands"] as {
+        post: { responses: Record<string, { content?: Record<string, { schema: unknown }> }> };
+      }).post.responses;
+      for (const [status, response] of Object.entries(responses)) {
+        if (status === "200") continue;
+        const schema = response.content?.["application/json"].schema as {
+          properties: { error: { properties: { code: { enum: string[] } } } };
+        };
+        for (const code of schema.properties.error.properties.code.enum) {
+          expect(agentApiStatusForCode(code)).toBe(Number(status));
+        }
+      }
+    }
+    const cookie = openApiDocument(servers, "author-cookie");
+    const delegated = openApiDocument(servers, "delegated");
+    const cookieText = JSON.stringify(cookie.paths["/commands"]);
+    const delegatedText = JSON.stringify(delegated.paths["/commands"]);
+    expect(cookieText).toContain("ORIGIN_REQUIRED");
+    expect(cookieText).not.toContain("INVALID_AGENT_SESSION");
+    expect(delegatedText).toContain("INVALID_AGENT_SESSION");
+    expect(delegatedText).not.toContain("ORIGIN_REQUIRED");
   });
 
   it("documents every reachable device endpoint response status", () => {

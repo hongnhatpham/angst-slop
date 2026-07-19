@@ -36,6 +36,8 @@ describe("author-cookie agent read routes", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toContain("private, no-store");
     const body = await response.json();
+    expect(body.runtime).toBe("author-cookie");
+    expect(body.server.url).toBe(`${origin}/api/agent/v1`);
     expect(body.servers.authorCookie.url).toBe(`${origin}/api/agent/v1`);
     expect(body.servers.delegated.url)
       .toBe("https://example-deployment.convex.site/api/agent/v1");

@@ -17,6 +17,13 @@ import {
   type RichTextSpan,
   type SerializedChapterBlock,
 } from "../src/lib/chapter-serialization";
+import { parseAgentContentPackage } from "../src/lib/agent-write";
+import { requireAuthorUser } from "./authorAuth";
+import {
+  executeStoredAgentPackage,
+  validateParsedAgentPackage,
+} from "./agentWrites";
+import { agentTaskLookupKey } from "./agentTasks";
 
 type QueryCtx = GenericQueryCtx<GenericDataModel>;
 type MutationCtx = GenericMutationCtx<GenericDataModel>;
@@ -101,7 +108,8 @@ export const exportContent = queryGeneric({
 export const create = mutationGeneric({
   args: { request: v.any() },
   handler: async (ctx, args) => {
-    const { subject: authorSubject } = await requireAuthor(ctx);
+    const { userId, identity } = await requireAuthorUser(ctx);
+    const authorSubject = identity.subject;
     const request = parseChangeSetRequest(args.request);
     const checksum = changeSetRequestChecksum(request);
     const lookupKey = `${authorSubject.length}:${authorSubject}${request.idempotencyKey}`;
@@ -115,6 +123,21 @@ export const create = mutationGeneric({
         throw new Error("IDEMPOTENCY_CONFLICT: idempotency key was already used for another request.");
       }
       return detail(ctx, existing as Doc);
+    }
+
+    const agentLookupKey = agentTaskLookupKey(userId, request.idempotencyKey);
+    const [agentStage, agentTask] = await Promise.all([
+      ctx.db
+        .query("contentChangeSets")
+        .withIndex("by_lookup_key", (query) => query.eq("lookupKey", agentLookupKey))
+        .unique(),
+      ctx.db
+        .query("agentTasks")
+        .withIndex("by_lookup_key", (query) => query.eq("lookupKey", agentLookupKey))
+        .unique(),
+    ]);
+    if (agentStage || agentTask) {
+      throw new Error("IDEMPOTENCY_CONFLICT: idempotency key is reserved by an agent task.");
     }
 
     await enforceAuthorRateLimit(ctx, authorSubject, "createdAt", 20);
@@ -175,6 +198,29 @@ export const validate = mutationGeneric({
     if (changeSet.status === "superseded") {
       throw new Error("CHANGE_SET_SUPERSEDED: superseded change sets cannot be validated.");
     }
+    if (changeSet.contractKind === "agent-package") {
+      const packageJson = typeof changeSet.packageJson === "string"
+        ? changeSet.packageJson
+        : "";
+      let contentPackage;
+      try {
+        contentPackage = parseAgentContentPackage(JSON.parse(packageJson));
+      } catch {
+        throw new Error("INVALID_STORED_PACKAGE: staged package is unavailable or invalid.");
+      }
+      const { userId } = await requireAuthorUser(ctx);
+      const validation = await validateParsedAgentPackage(ctx, {
+        authorId: userId,
+        source: "author-cookie",
+      }, contentPackage);
+      const now = Date.now();
+      await ctx.db.patch(args.changeSetId, {
+        status: "validated",
+        validatedAt: now,
+        validation,
+      });
+      return detail(ctx, (await ctx.db.get(args.changeSetId)) as Doc);
+    }
 
     const validation = await validateOperations(ctx, await operationsFor(ctx, args.changeSetId));
     const now = Date.now();
@@ -200,6 +246,32 @@ export const apply = mutationGeneric({
     const { subject: authorSubject } = await requireAuthor(ctx);
     const changeSet = await ownChangeSet(ctx, args.changeSetId, authorSubject);
     if (changeSet.status === "applied") return detail(ctx, changeSet);
+    if (changeSet.contractKind === "agent-package") {
+      if (changeSet.status !== "validated") {
+        throw new Error("CHANGE_SET_NOT_VALIDATED: validate before apply.");
+      }
+      const packageJson = typeof changeSet.packageJson === "string"
+        ? changeSet.packageJson
+        : "";
+      let contentPackage;
+      try {
+        contentPackage = parseAgentContentPackage(JSON.parse(packageJson));
+      } catch {
+        throw new Error("INVALID_STORED_PACKAGE: staged package is unavailable or invalid.");
+      }
+      const { userId } = await requireAuthorUser(ctx);
+      const result = await executeStoredAgentPackage(ctx, {
+        authorId: userId,
+        source: "author-cookie",
+      }, contentPackage, args.changeSetId);
+      const now = Date.now();
+      await ctx.db.patch(args.changeSetId, {
+        status: "applied",
+        appliedAt: now,
+        result,
+      });
+      return detail(ctx, (await ctx.db.get(args.changeSetId)) as Doc);
+    }
     if (changeSet.status !== "validated") {
       throw new Error("CHANGE_SET_NOT_VALIDATED: validate before apply.");
     }
@@ -376,6 +448,9 @@ async function detail(ctx: QueryCtx | MutationCtx, row: Doc) {
     ...changeSetSummary(row),
     validation: row.validation,
     result: row.result,
+    package: typeof row.packageJson === "string"
+      ? safeStoredPackage(row.packageJson)
+      : undefined,
     operations: (await operationsFor(ctx, row._id)).map(operationDto),
   };
 }
@@ -383,6 +458,7 @@ async function detail(ctx: QueryCtx | MutationCtx, row: Doc) {
 function changeSetSummary(row: Doc) {
   return {
     id: String(row._id),
+    contractKind: row.contractKind ?? "legacy-update",
     label: row.label,
     schemaVersion: row.schemaVersion,
     status: row.status,
@@ -390,6 +466,14 @@ function changeSetSummary(row: Doc) {
     validatedAt: row.validatedAt,
     appliedAt: row.appliedAt,
   };
+}
+
+function safeStoredPackage(value: string) {
+  try {
+    return parseAgentContentPackage(JSON.parse(value));
+  } catch {
+    return undefined;
+  }
 }
 
 function operationDto(row: OperationDoc) {

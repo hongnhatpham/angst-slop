@@ -59,6 +59,31 @@ const agentScope = v.union(
   v.literal("publish"),
 );
 
+const agentTaskSource = v.union(
+  v.literal("author-cookie"),
+  v.literal("delegated"),
+);
+
+const agentTaskKind = v.union(
+  v.literal("command"),
+  v.literal("package"),
+);
+
+const agentTaskResource = v.union(
+  v.literal("taxonomy"),
+  v.literal("series"),
+  v.literal("story"),
+  v.literal("chapter"),
+);
+
+const agentTaskAffectedRecord = v.object({
+  resource: agentTaskResource,
+  id: v.string(),
+  created: v.boolean(),
+  beforeRevision: v.optional(v.number()),
+  resultingRevision: v.number(),
+});
+
 const richTextSpan = v.object({
   text: v.string(),
   marks: v.optional(v.array(textMark)),
@@ -290,8 +315,44 @@ export default defineSchema({
     .index("by_key", ["key"])
     .index("by_updated", ["updatedAt"]),
 
+  agentTasks: defineTable({
+    authorId: v.id("users"),
+    lookupKey: v.string(),
+    idempotencyKey: v.string(),
+    requestChecksum: v.string(),
+    source: agentTaskSource,
+    agentSessionId: v.optional(v.id("agentSessions")),
+    agentLabel: v.optional(v.string()),
+    kind: agentTaskKind,
+    label: v.string(),
+    status: v.union(v.literal("completed"), v.literal("reverted")),
+    // Canonical JSON keeps the recorded result structured and size-bounded.
+    resultJson: v.string(),
+    // Canonical, bounded before/safety data for latest-task recovery.
+    recoveryJson: v.string(),
+    affectedRecords: v.array(agentTaskAffectedRecord),
+    createdAt: v.number(),
+    completedAt: v.number(),
+    // Reserved for the bounded latest-task recovery phase.
+    revertedAt: v.optional(v.number()),
+    revertedByAuthorId: v.optional(v.id("users")),
+    revertedBySource: v.optional(agentTaskSource),
+    revertedByAgentSessionId: v.optional(v.id("agentSessions")),
+  })
+    .index("by_lookup_key", ["lookupKey"])
+    .index("by_author_completed", ["authorId", "completedAt"])
+    .index("by_session_completed", ["agentSessionId", "completedAt"]),
+
   contentChangeSets: defineTable({
     authorSubject: v.string(),
+    // Missing means the original update-only prototype contract.
+    contractKind: v.optional(v.union(
+      v.literal("legacy-update"),
+      v.literal("agent-package"),
+    )),
+    authorId: v.optional(v.id("users")),
+    createdBySource: v.optional(agentTaskSource),
+    createdByAgentSessionId: v.optional(v.id("agentSessions")),
     lookupKey: v.string(),
     idempotencyKey: v.string(),
     checksum: v.string(),
@@ -303,6 +364,8 @@ export default defineSchema({
     appliedAt: v.optional(v.number()),
     validation: v.optional(v.any()),
     result: v.optional(v.any()),
+    // Canonical parsed package; bounded to the agent request limit before insert.
+    packageJson: v.optional(v.string()),
   })
     .index("by_lookup_key", ["lookupKey"])
     .index("by_author_created", ["authorSubject", "createdAt"])

@@ -17,7 +17,7 @@ const delegatedReadRef = makeFunctionReference<"query", ReadArgs, ReadResult>(
 
 export const getAgentContract = httpActionGeneric(async (_ctx, request) => {
   const servers = serversFor(request);
-  return json(agentCapabilities(servers));
+  return json(agentCapabilities(servers, "delegated"));
 });
 
 export const getAgentOpenApi = httpActionGeneric(async (_ctx, request) => {

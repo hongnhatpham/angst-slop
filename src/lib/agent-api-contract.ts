@@ -4,14 +4,20 @@ import {
   AGENT_READ_STATUSES,
   type AgentReadResource,
 } from "./agent-read";
-import { AGENT_SESSION_LIMITS, AGENT_SCOPES } from "./agent-session";
+import { AGENT_SESSION_LIMITS } from "./agent-session";
 import {
   DEVICE_CREATE_ERROR_CODES,
   DEVICE_POLL_ERROR_CODES,
 } from "./agent-device-http";
+import {
+  AGENT_WRITE_COMMANDS,
+  AGENT_WRITE_LIMITS,
+  AGENT_WRITE_SCHEMA_VERSION,
+} from "./agent-write";
 
 export const AGENT_API_VERSION = "v1";
 export const AGENT_API_PREFIX = `/api/agent/${AGENT_API_VERSION}`;
+export const AGENT_API_EXPOSED_SCOPES = ["content:read", "content:write"] as const;
 
 export const AGENT_API_ERRORS = {
   AUTH_REQUIRED: 401,
@@ -25,8 +31,13 @@ export const AGENT_API_ERRORS = {
   INSUFFICIENT_SCOPE: 403,
   DEVICE_REQUEST_DENIED: 403,
   CROSS_SITE_REQUEST: 403,
+  ORIGIN_REQUIRED: 403,
   NOT_FOUND: 403,
   RESOURCE_NOT_FOUND: 404,
+  TAXONOMY_NOT_FOUND: 404,
+  SERIES_NOT_FOUND: 404,
+  STORY_NOT_FOUND: 404,
+  CHAPTER_NOT_FOUND: 404,
   INVALID_RESOURCE: 422,
   INVALID_RESOURCE_ID: 422,
   INVALID_QUERY: 422,
@@ -37,8 +48,11 @@ export const AGENT_API_ERRORS = {
   INVALID_STATUS: 422,
   INVALID_TAXONOMY_KIND: 422,
   REQUEST_TOO_LARGE: 413,
+  LIMIT_EXCEEDED: 413,
   RESPONSE_TOO_LARGE: 413,
   CHAPTER_PROSE_LIMIT_EXCEEDED: 413,
+  CHAPTER_LIMIT_EXCEEDED: 413,
+  RELATIONSHIP_LIMIT_EXCEEDED: 413,
   JSON_REQUIRED: 415,
   DEVICE_SECRET_COLLISION: 409,
   HUMAN_CODE_COLLISION: 409,
@@ -49,9 +63,36 @@ export const AGENT_API_ERRORS = {
   INVALID_JSON: 400,
   INVALID_JSON_BODY: 422,
   UNKNOWN_FIELD: 422,
+  INVALID_ENVELOPE: 422,
+  UNSUPPORTED_SCHEMA_VERSION: 422,
+  INVALID_IDEMPOTENCY_KEY: 422,
+  INVALID_LABEL: 422,
+  INVALID_MODE: 422,
+  INVALID_COMMAND: 422,
+  INVALID_FIELD: 422,
+  INVALID_REFERENCE: 422,
+  INCOMPATIBLE_REFERENCE: 422,
+  EXPECTED_REVISION_REQUIRED: 422,
+  INVALID_MARKDOWN: 422,
+  DUPLICATE_TARGET: 422,
+  DUPLICATE_OPERATION_ID: 422,
+  DUPLICATE_CLIENT_REF: 422,
+  DEPENDENCY_NOT_FOUND: 422,
+  SELF_DEPENDENCY: 422,
+  DEPENDENCY_CYCLE: 422,
   INVALID_AGENT_LABEL: 422,
   INVALID_SCOPES: 422,
   INVALID_SESSION_EXPIRY: 422,
+  TAXONOMY_KIND_MISMATCH: 422,
+  REVISION_CONFLICT: 409,
+  SLUG_CONFLICT: 409,
+  IDEMPOTENCY_CONFLICT: 409,
+  TAXONOMY_KIND_CONFLICT: 409,
+  ORDER_MISMATCH: 409,
+  AGENT_TASK_REQUEST_TOO_LARGE: 413,
+  AGENT_TASK_RESULT_TOO_LARGE: 413,
+  AGENT_TASK_RECOVERY_TOO_LARGE: 413,
+  AGENT_TASK_AFFECTED_LIMIT: 413,
   INTERNAL_ERROR: 500,
   CMS_NOT_CONFIGURED: 503,
   CONVEX_TOKEN_UNAVAILABLE: 503,
@@ -59,10 +100,263 @@ export const AGENT_API_ERRORS = {
   PENDING_REQUEST_LIMIT: 503,
 } as const;
 
+export function agentApiStatusForCode(code: string) {
+  return AGENT_API_ERRORS[code as keyof typeof AGENT_API_ERRORS] ?? 500;
+}
+
 const nullableString = { type: ["string", "null"] } as const;
 const nullableInteger = { type: ["integer", "null"] } as const;
 const identifier = { type: "string", minLength: 1 } as const;
 const revision = { type: "integer", minimum: 0 } as const;
+const writeText = (maxLength: number) => ({ type: "string", maxLength });
+const writeRequiredText = (maxLength: number) => ({ type: "string", minLength: 1, maxLength });
+const writeSlug = {
+  type: "string",
+  minLength: 1,
+  maxLength: AGENT_WRITE_LIMITS.maxSlugBytes,
+  pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+} as const;
+const stableResourceRef = {
+  type: "object",
+  additionalProperties: false,
+  required: ["id"],
+  properties: { id: identifier },
+} as const;
+const packageResourceRef = {
+  oneOf: [
+    stableResourceRef,
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["clientRef"],
+      properties: {
+        clientRef: {
+          type: "string",
+          maxLength: AGENT_WRITE_LIMITS.maxClientRefBytes,
+          pattern: "^[a-z][a-z0-9_-]*$",
+        },
+      },
+    },
+  ],
+} as const;
+const relationshipRefs = {
+  type: "array",
+  maxItems: AGENT_WRITE_LIMITS.maxRelationships,
+  uniqueItems: true,
+  items: packageResourceRef,
+} as const;
+const stableRelationshipRefs = {
+  ...relationshipRefs,
+  items: stableResourceRef,
+} as const;
+const writePatchRequirement = (fields: string[]) => ({
+  anyOf: fields.map((field) => ({ required: [field] })),
+});
+const commandVariant = (type: string, input: Record<string, unknown>) => ({
+  type: "object",
+  additionalProperties: false,
+  required: ["type", "input"],
+  properties: { type: { const: type }, input },
+});
+
+const taxonomyCreateInput = {
+  type: "object",
+  additionalProperties: false,
+  required: ["kind", "name", "slug"],
+  properties: {
+    kind: { enum: ["genre", "trope", "warning"] },
+    name: writeRequiredText(AGENT_WRITE_LIMITS.maxTitleBytes),
+    slug: writeSlug,
+    description: writeText(AGENT_WRITE_LIMITS.maxLongTextBytes),
+    authorNote: writeText(AGENT_WRITE_LIMITS.maxLongTextBytes),
+  },
+} as const;
+const taxonomyUpdateInput = {
+  type: "object",
+  additionalProperties: false,
+  required: ["target", "expectedRevision"],
+  properties: {
+    target: stableResourceRef,
+    expectedRevision: revision,
+    name: writeRequiredText(AGENT_WRITE_LIMITS.maxTitleBytes),
+    slug: writeSlug,
+    description: writeText(AGENT_WRITE_LIMITS.maxLongTextBytes),
+    authorNote: writeText(AGENT_WRITE_LIMITS.maxLongTextBytes),
+  },
+  ...writePatchRequirement(["name", "slug", "description", "authorNote"]),
+} as const;
+const seriesCreateInput = {
+  type: "object",
+  additionalProperties: false,
+  required: ["title", "slug"],
+  properties: {
+    title: writeRequiredText(AGENT_WRITE_LIMITS.maxTitleBytes),
+    slug: writeSlug,
+    description: writeText(AGENT_WRITE_LIMITS.maxLongTextBytes),
+  },
+} as const;
+const seriesUpdateInput = {
+  type: "object",
+  additionalProperties: false,
+  required: ["target", "expectedRevision"],
+  properties: {
+    target: stableResourceRef,
+    expectedRevision: revision,
+    title: writeRequiredText(AGENT_WRITE_LIMITS.maxTitleBytes),
+    slug: writeSlug,
+    description: writeText(AGENT_WRITE_LIMITS.maxLongTextBytes),
+  },
+  ...writePatchRequirement(["title", "slug", "description"]),
+} as const;
+const storyCreateInput = {
+  type: "object",
+  additionalProperties: false,
+  required: ["title", "slug", "synopsis"],
+  properties: {
+    title: writeRequiredText(AGENT_WRITE_LIMITS.maxTitleBytes),
+    slug: writeSlug,
+    subtitle: writeText(AGENT_WRITE_LIMITS.maxShortTextBytes),
+    synopsis: writeRequiredText(AGENT_WRITE_LIMITS.maxLongTextBytes),
+    featured: { type: "boolean" },
+    series: { oneOf: [packageResourceRef, { type: "null" }] },
+    tags: relationshipRefs,
+    warnings: relationshipRefs,
+  },
+} as const;
+const storyUpdateInput = {
+  type: "object",
+  additionalProperties: false,
+  required: ["target", "expectedRevision"],
+  properties: {
+    target: stableResourceRef,
+    expectedRevision: revision,
+    title: writeRequiredText(AGENT_WRITE_LIMITS.maxTitleBytes),
+    slug: writeSlug,
+    subtitle: writeText(AGENT_WRITE_LIMITS.maxShortTextBytes),
+    synopsis: writeRequiredText(AGENT_WRITE_LIMITS.maxLongTextBytes),
+    featured: { type: "boolean" },
+  },
+  ...writePatchRequirement(["title", "slug", "subtitle", "synopsis", "featured"]),
+} as const;
+const storyRelationshipsInput = {
+  type: "object",
+  additionalProperties: false,
+  required: ["story", "expectedRevision", "series", "tags", "warnings"],
+  properties: {
+    story: stableResourceRef,
+    expectedRevision: revision,
+    series: { oneOf: [packageResourceRef, { type: "null" }] },
+    tags: relationshipRefs,
+    warnings: relationshipRefs,
+  },
+} as const;
+const chapterCreateInput = {
+  type: "object",
+  additionalProperties: false,
+  required: ["story", "title", "slug", "bodyMarkdown"],
+  properties: {
+    story: packageResourceRef,
+    title: writeRequiredText(AGENT_WRITE_LIMITS.maxTitleBytes),
+    slug: writeSlug,
+    summary: writeText(AGENT_WRITE_LIMITS.maxShortTextBytes),
+    bodyMarkdown: {
+      type: "string",
+      minLength: 1,
+      maxLength: AGENT_WRITE_LIMITS.maxMarkdownBytes,
+      description: `Canonical editorial Markdown; at most ${AGENT_WRITE_LIMITS.maxMarkdownBytes} UTF-8 bytes and ${AGENT_WRITE_LIMITS.maxMarkdownBlocks} blocks.`,
+    },
+  },
+} as const;
+const chapterUpdateInput = {
+  type: "object",
+  additionalProperties: false,
+  required: ["target", "expectedRevision"],
+  properties: {
+    target: stableResourceRef,
+    expectedRevision: revision,
+    title: writeRequiredText(AGENT_WRITE_LIMITS.maxTitleBytes),
+    slug: writeSlug,
+    summary: writeText(AGENT_WRITE_LIMITS.maxShortTextBytes),
+    bodyMarkdown: chapterCreateInput.properties.bodyMarkdown,
+  },
+  ...writePatchRequirement(["title", "slug", "summary", "bodyMarkdown"]),
+} as const;
+const chapterReorderInput = {
+  type: "object",
+  additionalProperties: false,
+  required: ["story", "chapters"],
+  properties: {
+    story: stableResourceRef,
+    chapters: {
+      type: "array",
+      minItems: 1,
+      maxItems: AGENT_WRITE_LIMITS.maxRelationships,
+      uniqueItems: true,
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["chapter", "expectedRevision"],
+        properties: { chapter: stableResourceRef, expectedRevision: revision },
+      },
+    },
+  },
+} as const;
+
+const agentWriteCommandSchema = {
+  oneOf: [
+    commandVariant("taxonomy.ensure", taxonomyCreateInput),
+    commandVariant("taxonomy.create", taxonomyCreateInput),
+    commandVariant("taxonomy.update", taxonomyUpdateInput),
+    commandVariant("series.create", seriesCreateInput),
+    commandVariant("series.update", seriesUpdateInput),
+    commandVariant("story.create", storyCreateInput),
+    commandVariant("story.update", storyUpdateInput),
+    commandVariant("story.setRelationships", storyRelationshipsInput),
+    commandVariant("chapter.createDraft", chapterCreateInput),
+    commandVariant("chapter.updateContent", chapterUpdateInput),
+    commandVariant("chapter.reorder", chapterReorderInput),
+  ],
+  discriminator: { propertyName: "type" },
+} as const;
+
+const singleStoryCreateInput = {
+  ...storyCreateInput,
+  properties: {
+    ...storyCreateInput.properties,
+    series: { oneOf: [stableResourceRef, { type: "null" }] },
+    tags: stableRelationshipRefs,
+    warnings: stableRelationshipRefs,
+  },
+} as const;
+const singleStoryRelationshipsInput = {
+  ...storyRelationshipsInput,
+  properties: {
+    ...storyRelationshipsInput.properties,
+    series: { oneOf: [stableResourceRef, { type: "null" }] },
+    tags: stableRelationshipRefs,
+    warnings: stableRelationshipRefs,
+  },
+} as const;
+const singleChapterCreateInput = {
+  ...chapterCreateInput,
+  properties: { ...chapterCreateInput.properties, story: stableResourceRef },
+} as const;
+const singleAgentWriteCommandSchema = {
+  oneOf: [
+    commandVariant("taxonomy.ensure", taxonomyCreateInput),
+    commandVariant("taxonomy.create", taxonomyCreateInput),
+    commandVariant("taxonomy.update", taxonomyUpdateInput),
+    commandVariant("series.create", seriesCreateInput),
+    commandVariant("series.update", seriesUpdateInput),
+    commandVariant("story.create", singleStoryCreateInput),
+    commandVariant("story.update", storyUpdateInput),
+    commandVariant("story.setRelationships", singleStoryRelationshipsInput),
+    commandVariant("chapter.createDraft", singleChapterCreateInput),
+    commandVariant("chapter.updateContent", chapterUpdateInput),
+    commandVariant("chapter.reorder", chapterReorderInput),
+  ],
+  discriminator: { propertyName: "type" },
+} as const;
 
 /** JSON Schema 2020-12 definitions embedded verbatim in OpenAPI 3.1. */
 export const agentApiSchemas = {
@@ -81,6 +375,220 @@ export const agentApiSchemas = {
           message: { type: "string" },
         },
       },
+    },
+  },
+  AgentWriteCommand: {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    ...agentWriteCommandSchema,
+  },
+  AgentSingleWriteCommand: {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    ...singleAgentWriteCommandSchema,
+  },
+  AgentCommandEnvelope: {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    type: "object",
+    additionalProperties: false,
+    required: ["schemaVersion", "label", "idempotencyKey", "command"],
+    properties: {
+      schemaVersion: { const: AGENT_WRITE_SCHEMA_VERSION },
+      label: writeRequiredText(AGENT_WRITE_LIMITS.maxLabelBytes),
+      idempotencyKey: { type: "string", format: "uuid" },
+      command: { $ref: "#/components/schemas/AgentSingleWriteCommand" },
+    },
+  },
+  AgentContentPackage: {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    type: "object",
+    additionalProperties: false,
+    required: ["schemaVersion", "label", "idempotencyKey", "mode", "operations"],
+    properties: {
+      schemaVersion: { const: AGENT_WRITE_SCHEMA_VERSION },
+      label: writeRequiredText(AGENT_WRITE_LIMITS.maxLabelBytes),
+      idempotencyKey: { type: "string", format: "uuid" },
+      mode: { enum: ["execute", "stage"] },
+      operations: {
+        type: "array",
+        minItems: 1,
+        maxItems: AGENT_WRITE_LIMITS.maxOperations,
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["operationId", "command"],
+          properties: {
+            operationId: {
+              type: "string",
+              maxLength: AGENT_WRITE_LIMITS.maxOperationIdBytes,
+              pattern: "^[a-z][a-z0-9_-]*$",
+            },
+            clientRef: {
+              type: "string",
+              maxLength: AGENT_WRITE_LIMITS.maxClientRefBytes,
+              pattern: "^[a-z][a-z0-9_-]*$",
+            },
+            dependsOn: {
+              type: "array",
+              maxItems: AGENT_WRITE_LIMITS.maxDependenciesPerOperation,
+              uniqueItems: true,
+              items: {
+                type: "string",
+                maxLength: AGENT_WRITE_LIMITS.maxOperationIdBytes,
+                pattern: "^[a-z][a-z0-9_-]*$",
+              },
+            },
+            command: { $ref: "#/components/schemas/AgentWriteCommand" },
+          },
+        },
+      },
+    },
+  },
+  AgentExecutePackage: {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    allOf: [
+      { $ref: "#/components/schemas/AgentContentPackage" },
+      { type: "object", properties: { mode: { const: "execute" } } },
+    ],
+  },
+  AgentStagePackage: {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    allOf: [
+      { $ref: "#/components/schemas/AgentContentPackage" },
+      { type: "object", properties: { mode: { const: "stage" } } },
+    ],
+  },
+  AgentCommandResult: {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    oneOf: [
+      {
+        type: "object",
+        additionalProperties: false,
+        required: ["resource", "id", "revision", "created", "changed"],
+        properties: {
+          resource: { enum: ["taxonomy", "series", "story", "chapter"] },
+          id: identifier,
+          revision,
+          created: { type: "boolean" },
+          changed: { type: "boolean" },
+        },
+      },
+      {
+        type: "object",
+        additionalProperties: false,
+        required: ["resource", "storyId", "orderedIds", "changed"],
+        properties: {
+          resource: { const: "chapter" },
+          storyId: identifier,
+          orderedIds: { type: "array", items: identifier },
+          changed: { type: "boolean" },
+        },
+      },
+    ],
+  },
+  AgentCommandExecution: {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    type: "object",
+    additionalProperties: false,
+    required: ["agentTaskId", "replayed", "result"],
+    properties: {
+      agentTaskId: identifier,
+      replayed: { type: "boolean" },
+      result: { $ref: "#/components/schemas/AgentCommandResult" },
+    },
+  },
+  AgentPackageValidation: {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    type: "object",
+    additionalProperties: false,
+    required: ["valid", "mode", "operationCount", "operationIds"],
+    properties: {
+      valid: { const: true },
+      mode: { enum: ["execute", "stage"] },
+      operationCount: {
+        type: "integer",
+        minimum: 1,
+        maximum: AGENT_WRITE_LIMITS.maxOperations,
+      },
+      operationIds: {
+        type: "array",
+        minItems: 1,
+        maxItems: AGENT_WRITE_LIMITS.maxOperations,
+        uniqueItems: true,
+        items: { type: "string" },
+      },
+    },
+  },
+  AgentPackageExecution: {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    type: "object",
+    additionalProperties: false,
+    required: ["agentTaskId", "replayed", "result"],
+    properties: {
+      agentTaskId: identifier,
+      replayed: { type: "boolean" },
+      result: {
+        type: "object",
+        additionalProperties: false,
+        required: ["mode", "sourceMode", "operations", "clientRefs"],
+        properties: {
+          mode: { const: "execute" },
+          sourceMode: { enum: ["execute", "stage"] },
+          operations: {
+            type: "array",
+            minItems: 1,
+            maxItems: AGENT_WRITE_LIMITS.maxOperations,
+            items: {
+              type: "object",
+              additionalProperties: false,
+              required: ["operationId", "result"],
+              properties: {
+                operationId: { type: "string" },
+                result: { $ref: "#/components/schemas/AgentCommandResult" },
+              },
+            },
+          },
+          clientRefs: {
+            type: "object",
+            additionalProperties: {
+              type: "object",
+              additionalProperties: false,
+              required: ["resource", "id"],
+              properties: {
+                resource: { enum: ["taxonomy", "series", "story", "chapter"] },
+                id: identifier,
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+  AgentPackageStaged: {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    type: "object",
+    additionalProperties: false,
+    required: [
+      "changeSetId",
+      "status",
+      "mode",
+      "label",
+      "operationCount",
+      "createdAt",
+      "validatedAt",
+      "replayed",
+    ],
+    properties: {
+      changeSetId: identifier,
+      status: { const: "validated" },
+      mode: { const: "stage" },
+      label: writeRequiredText(AGENT_WRITE_LIMITS.maxLabelBytes),
+      operationCount: {
+        type: "integer",
+        minimum: 1,
+        maximum: AGENT_WRITE_LIMITS.maxOperations,
+      },
+      createdAt: { type: "integer" },
+      validatedAt: { type: "integer" },
+      replayed: { type: "boolean" },
     },
   },
   Page: {
@@ -200,7 +708,7 @@ export const agentApiSchemas = {
         type: "array",
         minItems: 1,
         uniqueItems: true,
-        items: { enum: AGENT_SCOPES },
+        items: { enum: AGENT_API_EXPOSED_SCOPES },
         contains: { const: "content:read" },
         minContains: 1,
       },
@@ -210,17 +718,6 @@ export const agentApiSchemas = {
         maximum: AGENT_SESSION_LIMITS.maxSessionSeconds,
       },
     },
-    allOf: [{
-      if: {
-        required: ["scopes"],
-        properties: { scopes: { contains: { const: "publish" } } },
-      },
-      then: {
-        properties: {
-          scopes: { contains: { const: "content:write" }, minContains: 1 },
-        },
-      },
-    }],
   },
   DevicePollInput: {
     $schema: "https://json-schema.org/draft/2020-12/schema",
@@ -265,7 +762,12 @@ export const agentApiSchemas = {
       status: { const: "approved" },
       sessionId: identifier,
       agentLabel: { type: "string" },
-      scopes: { type: "array", minItems: 1, uniqueItems: true, items: { enum: AGENT_SCOPES } },
+      scopes: {
+        type: "array",
+        minItems: 1,
+        uniqueItems: true,
+        items: { enum: AGENT_API_EXPOSED_SCOPES },
+      },
       expiresAt: { type: "integer" },
     },
   },
@@ -402,12 +904,48 @@ export function openApiDocument(servers: AgentApiServers, runtime: AgentApiRunti
       },
     };
   }
+  paths["/commands"] = {
+    post: {
+      operationId: "executeEditorialCommand",
+      summary: "Execute one bounded routine editorial command",
+      security: readSecurity,
+      requestBody: writeRequestBody("AgentCommandEnvelope"),
+      responses: writeResponses(runtime, "AgentCommandExecution"),
+    },
+  };
+  paths["/packages/validate"] = {
+    post: {
+      operationId: "validateEditorialPackage",
+      summary: "Validate one bounded executable content package without writing",
+      security: readSecurity,
+      requestBody: writeRequestBody("AgentContentPackage"),
+      responses: writeResponses(runtime, "AgentPackageValidation"),
+    },
+  };
+  paths["/packages/execute"] = {
+    post: {
+      operationId: "executeEditorialPackage",
+      summary: "Atomically execute one validated routine content package",
+      security: readSecurity,
+      requestBody: writeRequestBody("AgentExecutePackage"),
+      responses: writeResponses(runtime, "AgentPackageExecution"),
+    },
+  };
+  paths["/packages/stage"] = {
+    post: {
+      operationId: "stageEditorialPackage",
+      summary: "Validate and stage one bounded package without changing active content",
+      security: readSecurity,
+      requestBody: writeRequestBody("AgentStagePackage"),
+      responses: writeResponses(runtime, "AgentPackageStaged"),
+    },
+  };
   return {
     openapi: "3.1.1",
     info: {
       title: "Haunted Letterbox Agent API",
       version: "1.0.0",
-      description: "Read-only Phase 3 editorial API. Commands, packages, publishing, media, comments, and social administration are not exposed.",
+      description: "Phase 4 editorial reads, routine commands, package validation/execution, and optional change-set staging. Publishing, media, comments, MCP, revert, and social administration are not exposed.",
     },
     servers: runtime === "author-cookie"
       ? [{ url: servers.cookieBaseUrl, description: "Author Clerk cookie session" }]
@@ -429,9 +967,27 @@ export function openApiDocument(servers: AgentApiServers, runtime: AgentApiRunti
 
 export type AgentApiServers = { cookieBaseUrl: string; delegatedBaseUrl: string };
 
-export function agentCapabilities(servers: AgentApiServers) {
+export function agentCapabilities(servers: AgentApiServers, runtime: AgentApiRuntime) {
+  const authorCookieServer = {
+    url: servers.cookieBaseUrl,
+    authentication: "Existing signed-in Clerk author cookie plus current author allowlist",
+    scopes: ["content:read", "content:write"],
+    operations: ["discovery", "editorialReads", "routineCommands", "packageValidation", "packageExecution", "packageStaging"],
+  } as const;
+  const delegatedServer = {
+    url: servers.delegatedBaseUrl,
+    authentication: "Authorization: Bearer <approved opaque device/session secret>",
+    scopes: ["content:read", "content:write"],
+    operations: ["discovery", "deviceAuthorization", "editorialReads", "routineCommands", "packageValidation", "packageExecution", "packageStaging"],
+    device: {
+      create: `${servers.delegatedBaseUrl}/device/requests`,
+      poll: `${servers.delegatedBaseUrl}/device/poll`,
+    },
+  } as const;
   return {
     apiVersion: AGENT_API_VERSION,
+    runtime,
+    server: runtime === "author-cookie" ? authorCookieServer : delegatedServer,
     contract: {
       authorCookie: `${servers.cookieBaseUrl}/contract`,
       delegated: `${servers.delegatedBaseUrl}/contract`,
@@ -441,37 +997,26 @@ export function agentCapabilities(servers: AgentApiServers) {
       delegated: `${servers.delegatedBaseUrl}/openapi.json`,
     },
     jsonSchema: "OpenAPI components.schemas (JSON Schema 2020-12)",
+    // Cross-runtime directory for connection handoff; `server` is the active boundary.
     servers: {
-      authorCookie: {
-        url: servers.cookieBaseUrl,
-        authentication: "Existing signed-in Clerk author cookie plus current author allowlist",
-        scopes: ["content:read"],
-        operations: ["discovery", "editorialReads"],
-      },
-      delegated: {
-        url: servers.delegatedBaseUrl,
-        authentication: "Authorization: Bearer <approved opaque device/session secret>",
-        scopes: ["content:read"],
-        operations: ["discovery", "deviceAuthorization", "editorialReads"],
-        device: {
-          create: `${servers.delegatedBaseUrl}/device/requests`,
-          poll: `${servers.delegatedBaseUrl}/device/poll`,
-        },
-      },
+      directoryOnly: true,
+      authorCookie: authorCookieServer,
+      delegated: delegatedServer,
     },
     capabilities: {
       reads: [...AGENT_READ_RESOURCES],
       taxonomyKinds: ["genre", "trope", "warning"],
       chapterDetailIncludes: "Markdown prose",
-      writes: false,
-      commands: false,
-      packages: false,
+      writes: true,
+      commands: [...AGENT_WRITE_COMMANDS],
+      packages: ["validate", "execute", "stage"],
       publishing: false,
-      excluded: ["media", "comments", "socialAccounts", "arbitraryTables"],
+      excluded: ["publish", "mcp", "revert", "media", "comments", "socialAccounts", "arbitraryTables"],
     },
-    scopes: [...AGENT_SCOPES],
+    scopes: [...AGENT_API_EXPOSED_SCOPES],
     limits: {
       ...AGENT_READ_LIMITS,
+      writes: AGENT_WRITE_LIMITS,
       deviceRequestBytes: AGENT_SESSION_LIMITS.maxBodyBytes,
     },
     identity: {
@@ -510,6 +1055,134 @@ function readResponses(schema: string, list: boolean) {
     "422": errorResponse("Invalid resource-specific query"),
     "500": errorResponse("Internal error"),
     "503": errorResponse("Authentication backend not configured"),
+  };
+}
+
+const COMMON_WRITE_ERROR_CODES = [
+  "INVALID_JSON",
+  "RESOURCE_NOT_FOUND",
+  "TAXONOMY_NOT_FOUND",
+  "SERIES_NOT_FOUND",
+  "STORY_NOT_FOUND",
+  "CHAPTER_NOT_FOUND",
+  "REVISION_CONFLICT",
+  "SLUG_CONFLICT",
+  "IDEMPOTENCY_CONFLICT",
+  "TAXONOMY_KIND_CONFLICT",
+  "ORDER_MISMATCH",
+  "REQUEST_TOO_LARGE",
+  "LIMIT_EXCEEDED",
+  "AGENT_TASK_REQUEST_TOO_LARGE",
+  "AGENT_TASK_RESULT_TOO_LARGE",
+  "AGENT_TASK_RECOVERY_TOO_LARGE",
+  "AGENT_TASK_AFFECTED_LIMIT",
+  "CHAPTER_PROSE_LIMIT_EXCEEDED",
+  "CHAPTER_LIMIT_EXCEEDED",
+  "RELATIONSHIP_LIMIT_EXCEEDED",
+  "JSON_REQUIRED",
+  "INVALID_RESOURCE_ID",
+  "INVALID_ENVELOPE",
+  "UNSUPPORTED_SCHEMA_VERSION",
+  "INVALID_IDEMPOTENCY_KEY",
+  "INVALID_LABEL",
+  "INVALID_MODE",
+  "INVALID_COMMAND",
+  "INVALID_FIELD",
+  "INVALID_REFERENCE",
+  "INCOMPATIBLE_REFERENCE",
+  "EXPECTED_REVISION_REQUIRED",
+  "INVALID_MARKDOWN",
+  "DUPLICATE_TARGET",
+  "DUPLICATE_OPERATION_ID",
+  "DUPLICATE_CLIENT_REF",
+  "DEPENDENCY_NOT_FOUND",
+  "SELF_DEPENDENCY",
+  "DEPENDENCY_CYCLE",
+  "UNKNOWN_FIELD",
+  "TAXONOMY_KIND_MISMATCH",
+  "INTERNAL_ERROR",
+] as const;
+
+const COOKIE_WRITE_ERROR_CODES = [
+  "HOST_MISMATCH",
+  "AUTH_REQUIRED",
+  "AUTHOR_REQUIRED",
+  "CROSS_SITE_REQUEST",
+  "ORIGIN_REQUIRED",
+  "NOT_FOUND",
+  "CMS_NOT_CONFIGURED",
+  "CONVEX_TOKEN_UNAVAILABLE",
+] as const;
+
+const DELEGATED_WRITE_ERROR_CODES = [
+  "AUTH_REQUIRED",
+  "INVALID_AGENT_SESSION",
+  "AGENT_SESSION_REVOKED",
+  "AGENT_SESSION_EXPIRED",
+  "AGENT_SESSION_NOT_FOUND",
+  "AUTHOR_REQUIRED",
+  "INSUFFICIENT_SCOPE",
+  "AGENT_SESSIONS_NOT_CONFIGURED",
+] as const;
+
+function writeRequestBody(schema:
+  | "AgentCommandEnvelope"
+  | "AgentContentPackage"
+  | "AgentExecutePackage"
+  | "AgentStagePackage"
+) {
+  return {
+    required: true,
+    content: {
+      "application/json": { schema: { $ref: `#/components/schemas/${schema}` } },
+    },
+  };
+}
+
+function writeResponses(
+  runtime: AgentApiRuntime,
+  successSchema:
+    | "AgentCommandExecution"
+    | "AgentPackageValidation"
+    | "AgentPackageExecution"
+    | "AgentPackageStaged",
+) {
+  const codes = [
+    ...COMMON_WRITE_ERROR_CODES,
+    ...(runtime === "author-cookie" ? COOKIE_WRITE_ERROR_CODES : DELEGATED_WRITE_ERROR_CODES),
+  ];
+  const byStatus = new Map<number, string[]>();
+  for (const code of codes) {
+    const status = agentApiStatusForCode(code);
+    const existing = byStatus.get(status) ?? [];
+    if (!existing.includes(code)) existing.push(code);
+    byStatus.set(status, existing);
+  }
+  return {
+    "200": successResponse("Successful bounded editorial operation", successSchema),
+    ...Object.fromEntries([...byStatus.entries()].map(([status, statusCodes]) => [
+      String(status),
+      {
+        description: `Editorial write endpoint error (${status})`,
+        content: {
+          "application/json": {
+            schema: {
+              type: "object",
+              additionalProperties: false,
+              required: ["error"],
+              properties: {
+                error: {
+                  type: "object",
+                  additionalProperties: false,
+                  required: ["code"],
+                  properties: { code: { type: "string", enum: statusCodes } },
+                },
+              },
+            },
+          },
+        },
+      },
+    ])),
   };
 }
 

@@ -53,7 +53,7 @@ export async function handleAuthorAgentRead(
 }
 
 export function contractResponse(request: Request) {
-  return agentPrivateJson(agentCapabilities(agentServers(request)));
+  return agentPrivateJson(agentCapabilities(agentServers(request), "author-cookie"));
 }
 
 export function openApiResponse(request: Request) {
