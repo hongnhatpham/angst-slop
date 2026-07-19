@@ -42,14 +42,22 @@ const EXPORT_RESPONSE_BYTES = 250_000;
 export const exportContent = queryGeneric({
   args: {
     storyIds: v.optional(v.array(v.string())),
+    storySlugs: v.optional(v.array(v.string())),
     chapterIds: v.optional(v.array(v.string())),
+    chapterPaths: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
     await requireAuthor(ctx);
-    assertSelectionLimit(args.storyIds, args.chapterIds);
+    assertSelectionLimit(args);
 
-    const selectedStories = await selectedDocs(ctx, "stories", args.storyIds);
-    const selectedChapters = await selectedDocs(ctx, "chapters", args.chapterIds);
+    const selectedStories = deduplicateDocs([
+      ...await selectedDocs(ctx, "stories", args.storyIds),
+      ...await selectedStoriesBySlug(ctx, args.storySlugs),
+    ]);
+    const selectedChapters = deduplicateDocs([
+      ...await selectedDocs(ctx, "chapters", args.chapterIds),
+      ...await selectedChaptersByPath(ctx, args.chapterPaths),
+    ]);
     const storiesById = new Map(selectedStories.map((story) => [String(story._id), story]));
 
     for (const chapter of selectedChapters) {
@@ -96,11 +104,11 @@ export const create = mutationGeneric({
     const { subject: authorSubject } = await requireAuthor(ctx);
     const request = parseChangeSetRequest(args.request);
     const checksum = changeSetRequestChecksum(request);
-    const existing = (await ctx.db
+    const lookupKey = `${authorSubject.length}:${authorSubject}${request.idempotencyKey}`;
+    const existing = await ctx.db
       .query("contentChangeSets")
-      .withIndex("by_author_idempotency", (query) => query.eq("authorSubject", authorSubject))
-      .collect())
-      .find((row) => row.idempotencyKey === request.idempotencyKey);
+      .withIndex("by_lookup_key", (query) => query.eq("lookupKey", lookupKey))
+      .unique();
 
     if (existing) {
       if (existing.checksum !== checksum) {
@@ -109,9 +117,12 @@ export const create = mutationGeneric({
       return detail(ctx, existing as Doc);
     }
 
+    await enforceAuthorRateLimit(ctx, authorSubject, "createdAt", 20);
+
     const now = Date.now();
     const changeSetId = await ctx.db.insert("contentChangeSets", {
       authorSubject,
+      lookupKey,
       idempotencyKey: request.idempotencyKey,
       checksum,
       label: request.label,
@@ -161,6 +172,9 @@ export const validate = mutationGeneric({
     const { subject: authorSubject } = await requireAuthor(ctx);
     const changeSet = await ownChangeSet(ctx, args.changeSetId, authorSubject);
     if (changeSet.status === "applied") return detail(ctx, changeSet);
+    if (changeSet.status === "superseded") {
+      throw new Error("CHANGE_SET_SUPERSEDED: superseded change sets cannot be validated.");
+    }
 
     const validation = await validateOperations(ctx, await operationsFor(ctx, args.changeSetId));
     const now = Date.now();
@@ -189,6 +203,7 @@ export const apply = mutationGeneric({
     if (changeSet.status !== "validated") {
       throw new Error("CHANGE_SET_NOT_VALIDATED: validate before apply.");
     }
+    await enforceAuthorRateLimit(ctx, authorSubject, "appliedAt", 10);
 
     const validation = await validateOperations(ctx, await operationsFor(ctx, args.changeSetId));
     if (!validation.ok) {
@@ -435,11 +450,12 @@ async function chaptersForStories(ctx: QueryCtx, storyIds: Set<string>) {
 
 async function selectedDocs(ctx: QueryCtx, table: "stories" | "chapters", ids?: string[]) {
   if (!ids?.length) return [] as Doc[];
-  const documents = await Promise.all(ids.map(async (rawId) => {
+  return Promise.all(ids.map(async (rawId) => {
     const id = ctx.db.normalizeId(table, rawId);
-    return id ? ((await ctx.db.get(id)) as Doc | null) : null;
+    const document = id ? ((await ctx.db.get(id)) as Doc | null) : null;
+    if (!document) throw new Error(`TARGET_NOT_FOUND: ${table} id ${rawId} was not found.`);
+    return document;
   }));
-  return documents.filter((document): document is Doc => Boolean(document));
 }
 
 async function ownChangeSet(ctx: QueryCtx | MutationCtx, id: GenericId<"contentChangeSets">, authorSubject: string) {
@@ -453,7 +469,8 @@ async function ownChangeSet(ctx: QueryCtx | MutationCtx, id: GenericId<"contentC
 function storyExport(story: Doc) {
   return {
     id: String(story._id), revision: revision(story), title: story.title, slug: story.slug,
-    subtitle: story.subtitle ?? "", synopsis: story.synopsis,
+    subtitle: story.subtitle ?? "", synopsis: story.synopsis, status: story.status,
+    publishedAt: story.publishedAt, latestPublishedAt: story.latestPublishedAt,
   };
 }
 
@@ -473,6 +490,8 @@ function chapterExport(chapter: Doc, blocks: Doc[]) {
   return {
     id: String(chapter._id), revision: revision(chapter), storyId: String(chapter.storyId),
     title: chapter.title, slug: chapter.slug, summary: chapter.summary ?? "",
+    status: chapter.status, sortOrder: chapter.sortOrder,
+    scheduledFor: chapter.scheduledFor, publishedAt: chapter.publishedAt,
     bodyMarkdown: blocksToMarkdown(serialized),
   };
 }
@@ -499,11 +518,55 @@ function revision(doc: Doc) {
   return typeof doc.revision === "number" ? doc.revision : 0;
 }
 
-function assertSelectionLimit(storyIds?: string[], chapterIds?: string[]) {
-  const total = (storyIds?.length ?? 0) + (chapterIds?.length ?? 0);
+function assertSelectionLimit(args: {
+  storyIds?: string[];
+  storySlugs?: string[];
+  chapterIds?: string[];
+  chapterPaths?: string[];
+}) {
+  const total = Object.values(args).reduce((count, values) => count + (values?.length ?? 0), 0);
   if (total === 0 || total > EXPORT_SELECTION_LIMIT) {
     throw new Error("EXPORT_SELECTION_REQUIRED: select between 1 and 100 stories or chapters.");
   }
+}
+
+async function selectedStoriesBySlug(ctx: QueryCtx, slugs?: string[]) {
+  if (!slugs?.length) return [] as Doc[];
+  const stories: Doc[] = [];
+  for (const slug of slugs) {
+    const matches = await ctx.db
+      .query("stories")
+      .withIndex("by_slug", (query) => query.eq("slug", slug))
+      .collect() as Doc[];
+    if (matches.length !== 1) throw new Error(`TARGET_NOT_FOUND: story slug ${slug} was not found uniquely.`);
+    stories.push(matches[0]);
+  }
+  return stories;
+}
+
+async function selectedChaptersByPath(ctx: QueryCtx, paths?: string[]) {
+  if (!paths?.length) return [] as Doc[];
+  const chapters: Doc[] = [];
+  for (const path of paths) {
+    const [storySlug, chapterSlug, ...rest] = path.split("/");
+    if (!storySlug || !chapterSlug || rest.length) {
+      throw new Error("INVALID_EXPORT_SELECTOR: chapter must use story-slug/chapter-slug.");
+    }
+    const [story] = await selectedStoriesBySlug(ctx, [storySlug]);
+    const matches = (await ctx.db
+      .query("chapters")
+      .withIndex("by_story_slug", (query) =>
+        query.eq("storyId", story._id as GenericId<"stories">),
+      )
+      .collect() as Doc[]).filter((chapter) => chapter.slug === chapterSlug);
+    if (matches.length !== 1) throw new Error(`TARGET_NOT_FOUND: chapter path ${path} was not found uniquely.`);
+    chapters.push(matches[0]);
+  }
+  return chapters;
+}
+
+function deduplicateDocs(documents: Doc[]) {
+  return [...new Map(documents.map((document) => [String(document._id), document])).values()];
 }
 
 async function requireAuthor(ctx: QueryCtx | MutationCtx) {
@@ -544,4 +607,28 @@ function isConfiguredEnvValue(value: string) {
       && !lower.includes("your-")
       && !lower.includes("your_"),
   );
+}
+
+async function enforceAuthorRateLimit(
+  ctx: MutationCtx,
+  authorSubject: string,
+  timestamp: "createdAt" | "appliedAt",
+  limit: number,
+) {
+  const cutoff = Date.now() - 60_000;
+  const recent = timestamp === "createdAt"
+    ? await ctx.db
+        .query("contentChangeSets")
+        .withIndex("by_author_created", (query) => query.eq("authorSubject", authorSubject))
+        .order("desc")
+        .take(limit) as Doc[]
+    : await ctx.db
+        .query("contentChangeSets")
+        .withIndex("by_author_applied", (query) => query.eq("authorSubject", authorSubject))
+        .order("desc")
+        .take(limit) as Doc[];
+  const count = recent.filter((row) => typeof row[timestamp] === "number" && row[timestamp] >= cutoff).length;
+  if (count >= limit) {
+    throw new Error("RATE_LIMITED: retry this author operation in one minute.");
+  }
 }

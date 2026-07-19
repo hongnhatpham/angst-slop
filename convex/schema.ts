@@ -211,6 +211,7 @@ export default defineSchema({
 
   contentChangeSets: defineTable({
     authorSubject: v.string(),
+    lookupKey: v.string(),
     idempotencyKey: v.string(),
     checksum: v.string(),
     label: v.string(),
@@ -222,8 +223,9 @@ export default defineSchema({
     validation: v.optional(v.any()),
     result: v.optional(v.any()),
   })
-    .index("by_author_idempotency", ["authorSubject", "idempotencyKey"])
-    .index("by_author_created", ["authorSubject", "createdAt"]),
+    .index("by_lookup_key", ["lookupKey"])
+    .index("by_author_created", ["authorSubject", "createdAt"])
+    .index("by_author_applied", ["authorSubject", "appliedAt"]),
 
   contentChangeSetOperations: defineTable({
     changeSetId: v.id("contentChangeSets"),

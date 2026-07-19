@@ -62,6 +62,10 @@ The reader experience should keep sane defaults instead of exposing too many con
 46. As the author, I want public comments to reject links and obvious spam, so that anonymous comments stay manageable.
 47. As the author, I want the CMS to use Convex live data, so that dashboard state updates cleanly after edits.
 48. As the author, I want deployment to Vercel, so that publishing the site is straightforward.
+49. As the author, I want my signed-in browser agent to export selected live stories and chapters, so that large edits do not require repository access.
+50. As the author, I want agent edits staged as a validated before/after change set, so that nothing changes live while I review it.
+51. As the author, I want one explicit atomic apply action for a conflict-free change set, so that a stale or partial batch cannot overwrite newer work.
+52. As the author, I want agent text edits separated from publishing and visibility transitions, so that a large edit cannot silently publish, schedule, hide, or reorder content.
 
 ## Implementation Decisions
 
@@ -96,6 +100,10 @@ The reader experience should keep sane defaults instead of exposing too many con
 - The CMS is accessible only to the authenticated author.
 - The reading page should use stable defaults rather than a large settings panel. Good defaults include readable serif prose, restrained line length, comfortable line height, dark background, and simple chapter controls.
 - The visual palette should be grey, indigo, dark purple, silver, and black. Avoid neon goth, generic SaaS gradients, and excessive decorative effects.
+- Give the signed-in author and her browser agent a private same-origin JSON API backed by the existing Clerk session and author allowlist; do not expose long-lived agent keys or raw Clerk/Convex tokens.
+- Limit the first agent contract to updates of existing story title/slug/subtitle/synopsis and chapter title/slug/summary/Markdown prose.
+- Require stable target IDs, expected aggregate revisions, strict field allowlists, bounded exports/requests, validation, and one atomic apply mutation.
+- Keep publishing, scheduling, visibility, relationships, creation, deletion, reordering, chunking, and rollback proposals outside the first release.
 
 ### Core Modules
 
@@ -110,6 +118,7 @@ The reader experience should keep sane defaults instead of exposing too many con
 - Anonymous comments: Convex-backed public story and chapter comment submission, visible comment queries, timestamps to seconds, and no-name display.
 - Comment moderation: `/admin/comments` queue with filters for needs review, visible, hidden, and deleted comments, plus `Reviewed`, `Edit`, `Hide`, `Show`, and soft-delete actions.
 - Verification layer: unit tests for content transformations and Playwright checks for reader/CMS flows.
+- Agent change sets: authenticated contract/export API, aggregate revisions, staged operations, conflict validation, structured diffs, reader-style preview, and explicit atomic apply.
 
 ## Testing Decisions
 
@@ -121,6 +130,8 @@ The reader experience should keep sane defaults instead of exposing too many con
 - Reader rendering tests should verify published chapter access, previous/next navigation, series/story links, and sane typography defaults.
 - Discovery tests should verify tags, ongoing stories, completed stories, featured stories, and latest updates.
 - CMS tests should verify that unauthenticated users cannot access author routes.
+- Agent API tests should verify signed-out/non-author rejection, same-origin JSON enforcement, strict proposal parsing, reversible Markdown, idempotency, conflicts, bounded exports, and protected publication fields.
+- Agent change-set browser checks should cover list, import, validation, diff/preview, confirmation, conflict, and applied result states at desktop and mobile widths.
 - Cover tests should verify uploaded covers and placeholder rendering.
 - Comment tests should verify instant public display, separate story/chapter threads, exact timestamp formatting, link rejection, duplicate/rate guard behavior, and admin moderation actions.
 - Run Playwright browser checks for the homepage, story hub, reading page, and CMS dashboard once the app can run locally.

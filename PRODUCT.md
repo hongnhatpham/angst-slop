@@ -10,6 +10,8 @@ Public readers browse melancholic light novels and fractured romance without acc
 
 The single author uses a private CMS to create series, story metadata, covers, tags, warnings, chapters, drafts, scheduled releases, chapter order, and comment moderation.
 
+The author may also direct a browser-capable agent through the signed-in production workspace. The agent can export selected live stories or chapters, stage a bounded update-only change set, validate revisions and slugs, and explicitly apply reviewed text edits. This path cannot create, reorder, publish, schedule, hide, archive, or delete content.
+
 ## Product Purpose
 
 sorecandy is a custom melancholic light novel archive and authoring system. Public success means the archive is readable, indexable, calm, easy to browse, and open to lightweight reader response without accounts. Author success means publishing workflows stay controlled, drafts remain private, story organization remains clear, and comment moderation stays recoverable.

@@ -2,6 +2,8 @@ node_modules
 .next
 test-results
 playwright-report
+.playwright-cli/
+output/playwright/
 out
 dist
 coverage
