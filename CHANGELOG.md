@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added signed-in author-agent content change sets: private contract and scoped export APIs, strict update-only staging, aggregate revision conflicts, reversible Markdown, structured diffs and reader previews, bounded atomic apply, idempotency, rate limits, and publication-safe guards.
 - Redesigned the public archive around the approved Haunted Letterbox direction with stronger serif hierarchy, letterbox hero actions, archive-object featured stories, browse-by-wound cards, refreshed story hubs, and quieter reader styling.
 - Tightened the Haunted Letterbox public styling closer to the approved HTML mockup and loaded Vietnamese subsets for the serif, UI, and mono typefaces.
 - Fixed public font-variable placement so Haunted Letterbox display text reliably renders in the serif family instead of falling back to sans/default type.

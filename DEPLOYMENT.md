@@ -105,3 +105,12 @@ After deployment:
 - Signed-in author can open `/admin`.
 - Signed-in non-author receives the not-found boundary.
 - Draft and scheduled chapters do not appear publicly.
+
+### Agent change-set staged release
+
+1. Deploy the branch as a Vercel Preview. This deploys the Convex schema/functions before the Next.js build.
+2. Sign in as the configured author and verify `/admin/change-sets`, proposal import, validation, diff/reader preview, and a realistic multi-chapter draft change set.
+3. Confirm signed-out API requests return `401`, signed-in non-authors return `403`, cross-site writes are rejected, and API responses are `no-store`.
+4. Keep the production branch unchanged until the author accepts the preview. Do not apply the acceptance change set to important production prose.
+5. After acceptance, merge to `main`, wait for the production deploy, and verify the authenticated contract/export/staging flow before applying any production change set.
+6. Verify an ordinary apply preserves chapter/story publication status, scheduling timestamps, order, relationships, tags, and warnings.

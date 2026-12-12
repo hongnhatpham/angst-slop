@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  IconChangeSet,
   IconChapters,
   IconConnect,
   IconDashboard,
@@ -64,6 +65,12 @@ const groups: NavGroup[] = [
         icon: IconScheduled,
         countKey: "scheduled",
       },
+    ],
+  },
+  {
+    label: "Staging",
+    items: [
+      { href: "/admin/change-sets", label: "Change sets", icon: IconChangeSet },
     ],
   },
 ];

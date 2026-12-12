@@ -167,3 +167,11 @@ export const IconConnect = (p: IconProps) => (
     <path d="M5.75 10.25 10.25 5.75" />
   </Svg>
 );
+
+/** Two stacked panels: a set of staged content changes awaiting review. */
+export const IconChangeSet = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="2.5" y="6" width="7.5" height="7.5" rx="1.4" />
+    <path d="M6 6V4a1.5 1.5 0 0 1 1.5-1.5H12A1.5 1.5 0 0 1 13.5 4v4.5A1.5 1.5 0 0 1 12 10h-2" />
+  </Svg>
+);

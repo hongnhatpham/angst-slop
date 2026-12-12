@@ -20,6 +20,10 @@ export const config = {
       source: "/api/admin/:path*",
       missing: [{ type: "header", key: "x-clerk-request-data" }],
     },
+    {
+      source: "/api/agent/:path*",
+      missing: [{ type: "header", key: "x-clerk-request-data" }],
+    },
     "/__clerk/(.*)",
   ],
 };

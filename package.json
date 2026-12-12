@@ -13,10 +13,12 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@clerk/mcp-tools": "^0.6.0",
     "@clerk/nextjs": "latest",
     "@convex-dev/react-query": "latest",
     "@dnd-kit/core": "latest",
     "@dnd-kit/sortable": "latest",
+    "@modelcontextprotocol/sdk": "^1.29.0",
     "@tiptap/extension-blockquote": "latest",
     "@tiptap/extension-bold": "latest",
     "@tiptap/extension-document": "latest",
@@ -32,7 +34,8 @@
     "convex": "latest",
     "next": "latest",
     "react": "latest",
-    "react-dom": "latest"
+    "react-dom": "latest",
+    "zod": "^3.25.76"
   },
   "devDependencies": {
     "@playwright/test": "^1.60.0",

@@ -53,6 +53,37 @@ const commentStatus = v.union(
 
 const textMark = v.union(v.literal("bold"), v.literal("italic"));
 
+const agentScope = v.union(
+  v.literal("content:read"),
+  v.literal("content:write"),
+  v.literal("publish"),
+);
+
+const agentTaskSource = v.union(
+  v.literal("author-cookie"),
+  v.literal("delegated"),
+);
+
+const agentTaskKind = v.union(
+  v.literal("command"),
+  v.literal("package"),
+);
+
+const agentTaskResource = v.union(
+  v.literal("taxonomy"),
+  v.literal("series"),
+  v.literal("story"),
+  v.literal("chapter"),
+);
+
+const agentTaskAffectedRecord = v.object({
+  resource: agentTaskResource,
+  id: v.string(),
+  created: v.boolean(),
+  beforeRevision: v.optional(v.number()),
+  resultingRevision: v.number(),
+});
+
 const richTextSpan = v.object({
   text: v.string(),
   marks: v.optional(v.array(textMark)),
@@ -94,6 +125,8 @@ export default defineSchema({
     sortOrder: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
+    // Optional keeps existing production documents readable. Missing is revision 0.
+    revision: v.optional(v.number()),
   })
     .index("by_slug", ["slug"])
     .index("by_status", ["status"])
@@ -117,6 +150,8 @@ export default defineSchema({
     latestPublishedAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
+    // Optional keeps pre-change-set production documents readable. Missing is revision 0.
+    revision: v.optional(v.number()),
   })
     .index("by_slug", ["slug"])
     .index("by_status", ["status"])
@@ -149,6 +184,8 @@ export default defineSchema({
     publishedAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
+    // Covers both this row and its chapterBlocks.
+    revision: v.optional(v.number()),
   })
     .index("by_story_slug", ["storyId", "slug"])
     .index("by_story_status_order", ["storyId", "status", "sortOrder"])
@@ -184,6 +221,8 @@ export default defineSchema({
     authorNote: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),
+    // Optional keeps existing production documents readable. Missing is revision 0.
+    revision: v.optional(v.number()),
   })
     .index("by_slug", ["slug"])
     .index("by_kind_slug", ["kind", "slug"])
@@ -204,6 +243,149 @@ export default defineSchema({
     .index("by_chapter", ["chapterId"])
     .index("by_story_status", ["storyId", "status"])
     .index("by_status_scheduled_for", ["status", "scheduledFor"]),
+
+  agentSessions: defineTable({
+    authorSubject: v.string(),
+    authorId: v.id("users"),
+    authorEmail: v.optional(v.string()),
+    deviceDigest: v.string(),
+    agentLabel: v.string(),
+    scopes: v.array(agentScope),
+    status: v.union(
+      v.literal("active"),
+      v.literal("revoked"),
+      v.literal("expired"),
+    ),
+    activeKey: v.optional(v.string()),
+    approvedAt: v.number(),
+    expiresAt: v.number(),
+    revokedAt: v.optional(v.number()),
+    revokedBySubject: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_device_digest", ["deviceDigest"])
+    .index("by_active", ["activeKey"])
+    .index("by_created", ["createdAt"]),
+
+  agentDeviceRequests: defineTable({
+    deviceDigest: v.string(),
+    humanCodeDigest: v.optional(v.string()),
+    agentLabel: v.string(),
+    requestedScopes: v.array(agentScope),
+    requestedSessionSeconds: v.number(),
+    status: v.union(
+      v.literal("pending"),
+      v.literal("approved"),
+      v.literal("denied"),
+      v.literal("expired"),
+    ),
+    pendingKey: v.optional(v.string()),
+    boundAuthorSubject: v.optional(v.string()),
+    reviewExpiresAt: v.optional(v.number()),
+    authorSubject: v.optional(v.string()),
+    sessionId: v.optional(v.id("agentSessions")),
+    pollCount: v.number(),
+    lastPolledAt: v.optional(v.number()),
+    createdAt: v.number(),
+    expiresAt: v.number(),
+    resolvedAt: v.optional(v.number()),
+    updatedAt: v.number(),
+  })
+    .index("by_device_digest", ["deviceDigest"])
+    .index("by_human_code_digest", ["humanCodeDigest"])
+    .index("by_pending", ["pendingKey"])
+    .index("by_created", ["createdAt"]),
+
+  agentHumanCodeAttempts: defineTable({
+    authorSubject: v.string(),
+    failedAttempts: v.number(),
+    windowStartedAt: v.number(),
+    blockedUntil: v.optional(v.number()),
+    updatedAt: v.number(),
+  }).index("by_author", ["authorSubject"]),
+
+  agentRateLimits: defineTable({
+    key: v.string(),
+    attempts: v.number(),
+    windowStartedAt: v.number(),
+    blockedUntil: v.optional(v.number()),
+    updatedAt: v.number(),
+  })
+    .index("by_key", ["key"])
+    .index("by_updated", ["updatedAt"]),
+
+  agentTasks: defineTable({
+    authorId: v.id("users"),
+    lookupKey: v.string(),
+    idempotencyKey: v.string(),
+    requestChecksum: v.string(),
+    source: agentTaskSource,
+    agentSessionId: v.optional(v.id("agentSessions")),
+    agentLabel: v.optional(v.string()),
+    kind: agentTaskKind,
+    label: v.string(),
+    status: v.union(v.literal("completed"), v.literal("reverted")),
+    // Canonical JSON keeps the recorded result structured and size-bounded.
+    resultJson: v.string(),
+    // Canonical, bounded before/safety data for latest-task recovery.
+    recoveryJson: v.string(),
+    affectedRecords: v.array(agentTaskAffectedRecord),
+    createdAt: v.number(),
+    completedAt: v.number(),
+    // Reserved for the bounded latest-task recovery phase.
+    revertedAt: v.optional(v.number()),
+    revertedByAuthorId: v.optional(v.id("users")),
+    revertedBySource: v.optional(agentTaskSource),
+    revertedByAgentSessionId: v.optional(v.id("agentSessions")),
+  })
+    .index("by_lookup_key", ["lookupKey"])
+    .index("by_author_completed", ["authorId", "completedAt"])
+    .index("by_session_completed", ["agentSessionId", "completedAt"]),
+
+  contentChangeSets: defineTable({
+    authorSubject: v.string(),
+    // Missing means the original update-only prototype contract.
+    contractKind: v.optional(v.union(
+      v.literal("legacy-update"),
+      v.literal("agent-package"),
+    )),
+    authorId: v.optional(v.id("users")),
+    createdBySource: v.optional(agentTaskSource),
+    createdByAgentSessionId: v.optional(v.id("agentSessions")),
+    lookupKey: v.string(),
+    idempotencyKey: v.string(),
+    checksum: v.string(),
+    label: v.string(),
+    schemaVersion: v.number(),
+    status: v.union(v.literal("draft"), v.literal("validated"), v.literal("applied"), v.literal("superseded")),
+    createdAt: v.number(),
+    validatedAt: v.optional(v.number()),
+    appliedAt: v.optional(v.number()),
+    validation: v.optional(v.any()),
+    result: v.optional(v.any()),
+    // Canonical parsed package; bounded to the agent request limit before insert.
+    packageJson: v.optional(v.string()),
+  })
+    .index("by_lookup_key", ["lookupKey"])
+    .index("by_author_created", ["authorSubject", "createdAt"])
+    .index("by_author_applied", ["authorSubject", "appliedAt"]),
+
+  contentChangeSetOperations: defineTable({
+    changeSetId: v.id("contentChangeSets"),
+    order: v.number(),
+    operationId: v.string(),
+    targetType: v.union(v.literal("story"), v.literal("chapter")),
+    targetId: v.string(),
+    expectedRevision: v.number(),
+    patch: v.any(),
+    before: v.optional(v.any()),
+    after: v.optional(v.any()),
+    validation: v.optional(v.any()),
+    appliedRevision: v.optional(v.number()),
+  })
+    .index("by_change_set_order", ["changeSetId", "order"])
+    .index("by_change_set_target", ["changeSetId", "targetId"]),
 
   comments: defineTable({
     seriesId: v.optional(v.id("series")),
