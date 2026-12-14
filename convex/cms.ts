@@ -338,17 +338,17 @@ export const getChapterBlocks = queryGeneric({
     if (!chapter) {
       return null;
     }
-    const blocks = (await ctx.db
-      .query("chapterBlocks")
-      .withIndex("by_chapter_order", (query) =>
-        query.eq("chapterId", chapter._id as GenericId<"chapters">),
-      )
-      .collect()) as Doc[];
-    return {
-      blocks: blocks.sort(bySortOrder).map(blockFromDoc),
-    };
+    const blocks = await chapterBlocksFor(ctx, chapter._id as GenericId<"chapters">);
+    return { blocks: blocks.map(blockFromDoc) };
   },
 });
+
+async function chapterBlocksFor(ctx: QueryCtx, chapterId: GenericId<"chapters">) {
+  return (await ctx.db
+    .query("chapterBlocks")
+    .withIndex("by_chapter_order", (query) => query.eq("chapterId", chapterId))
+    .collect()) as Doc[];
+}
 
 export const upsertSeries = mutationGeneric({
   args: {
@@ -850,9 +850,7 @@ async function rewriteChapterBlocks(
   blocks: ChapterBlockDto[],
   now: number,
 ) {
-  const current = (await collect(ctx, "chapterBlocks")).filter(
-    (block) => idString(block, "chapterId") === String(chapterId),
-  );
+  const current = await chapterBlocksFor(ctx, chapterId);
   for (const block of current) {
     await ctx.db.delete(block._id);
   }
